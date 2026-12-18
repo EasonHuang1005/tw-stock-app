@@ -662,22 +662,32 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
     bear_n = sum(1 for n in all_news if n["sentiment"] == "bearish")
     n_score = int(max(20, min(92, round(55 + (bull_n - bear_n) * 6))))
 
-    def make_rating(sc: int) -> tuple[str, str]:
-        if sc >= 72:
-            return "強勢偏多｜順勢操作", "up"
-        if sc >= 58:
-            return "中性偏多｜逢回觀察", "up"
-        if sc >= 45:
-            return "中性觀望｜等待方向", "flat"
-        return "偏空警戒｜嚴控風險", "down"
+    def make_action_verdict(sc: int) -> tuple[str, str, str]:
+        if sc >= 75:
+            return "建議買進", "強勢多頭｜可順勢佈局", "up"
+        if sc >= 62:
+            return "分批買進", "偏多格局｜逢拉回承接", "up"
+        if sc >= 48:
+            return "觀望等待", "多空拉鋸｜靜待表態再進場", "flat"
+        if sc >= 36:
+            return "建議減碼", "趨勢偏弱｜逢反彈調節持股", "down"
+        return "建議賣出／避開", "空頭警戒｜嚴控下檔風險", "down"
 
     short_sc = int(round(tech["score"] * 0.45 + c_score * 0.40 + n_score * 0.15))
     swing_sc = int(round(c_score * 0.30 + tech["score"] * 0.30 + f_score * 0.25 + n_score * 0.15))
     long_sc = int(round(f_score * 0.65 + c_score * 0.20 + n_score * 0.15))
+    overall_sc = int(round(short_sc * 0.25 + swing_sc * 0.40 + long_sc * 0.35))
 
-    sr, st = make_rating(short_sc)
-    wr, wt = make_rating(swing_sc)
-    lr, lt = make_rating(long_sc)
+    s_act, sr, st = make_action_verdict(short_sc)
+    w_act, wr, wt = make_action_verdict(swing_sc)
+    l_act, lr, lt = make_action_verdict(long_sc)
+    o_act, o_desc, o_tone = make_action_verdict(overall_sc)
+
+    price = tech["price"]
+    atr = tech["atr14"] if tech["atr14"] > 0 else round(price * 0.025, 2)
+    stop_loss_short = round(max(tech["support"], price - 2.0 * atr), 2) if tech["support"] < price else round(price - 2.0 * atr, 2)
+    stop_loss_swing = round(min(tech["support"], tech["ma60"] * 0.97), 2) if tech["has_ma60"] else round(tech["support"] * 0.97, 2)
+    target_resist = tech["resist"] if tech["resist"] > price * 1.03 else round(price + 3.0 * atr, 2)
 
     bull_pts, bear_pts = [], []
     if latest_rev_yoy is not None:
@@ -740,44 +750,60 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
             "chips": f"近5日外資 {foreign_5d:+,} 張｜投信 {trust_5d:+,} 張｜自營 {dealer_5d:+,} 張",
             "news": f"國外 {len(gl_news)} 則・台灣 {len(tw_news)} 則｜偏多 {bull_n} / 偏空 {bear_n}",
         },
+        "overall": {
+            "score": overall_sc,
+            "action": o_act,
+            "desc": o_desc,
+            "tone": o_tone,
+            "stop_loss_short": stop_loss_short,
+            "stop_loss_swing": stop_loss_swing,
+            "target_resist": target_resist,
+            "summary": (
+                f"綜合四大面向與短／波／長線評分（總分 {overall_sc}/100），目前整體判定為「{o_act}（{o_desc}）」。"
+                f"{'基本面與趨勢條件較具優勢，可依下方對應週期價位規劃分批進場與防守點。' if overall_sc >= 62 else ('多空訊號分歧或仍在整理區間，建議先以觀察為主、待放量站穩關鍵均線或法人轉買再動作。' if overall_sc >= 48 else '目前技術與籌碼結構偏弱，持倉者宜留意反彈減碼或嚴格執行停損，空手者暫不建議急於接刀。')}"
+            ),
+        },
         "horizons": {
             "short": {
                 "label": "短線 (1–10日)",
                 "weights": "技術 45%・籌碼 40%・消息 15%",
                 "score": short_sc,
-                "rating": sr,
+                "action": s_act,
+                "rating": f"{s_act}｜{sr}",
                 "tone": st,
-                "summary": f"短線綜合評分 {short_sc}/100。技術面（{tech['score']}）與近 5 日法人動向（{c_score}）主導短線節奏，防守位參考 {tech['support']:,.2f}、壓力參考 {tech['resist']:,.2f}。",
+                "summary": f"短線建議：{s_act}（{short_sc}/100）。重點看技術動能（RSI {tech['rsi14']}、KD {tech['k9']}/{tech['d9']}）與近 5 日法人買賣超。",
                 "bullets": [
-                    f"關鍵支撐：近 60 日低點 {tech['support']:,.2f} 元；跌破宜嚴守紀律。",
-                    f"上方壓力：季線 {tech['ma60']:,.2f} 元與前高 {tech['resist']:,.2f} 元。",
-                    f"籌碼觀察：追蹤外資（{foreign_5d:+,} 張）與投信（{trust_5d:+,} 張）是否轉向同步。",
+                    f"操作動作：{'可沿 5 日線／月線順勢操作，勿過度追高乖離。' if short_sc >= 62 else ('靜待放量突破或 KD 黃金交叉再出手。' if short_sc >= 48 else '短線偏弱，反彈遇壓宜減碼，勿逆勢攤平。')}",
+                    f"停損與壓力：短線防守參考 {stop_loss_short:,.2f} 元（約 2 倍 ATR 緩衝）；上方壓力 {target_resist:,.2f} 元。",
+                    f"注意事項：盯緊外資（近5日 {foreign_5d:+,} 張）與投信（{trust_5d:+,} 張）動向，若單日量能萎縮（量比 {tech['vol_ratio']}x）易陷入盤跌。",
                 ],
             },
             "swing": {
                 "label": "波段 (1–3月)",
                 "weights": "籌碼 30%・技術 30%・基本 25%・消息 15%",
                 "score": swing_sc,
-                "rating": wr,
+                "action": w_act,
+                "rating": f"{w_act}｜{wr}",
                 "tone": wt,
-                "summary": f"波段綜合評分 {swing_sc}/100。整合基本面（{f_score}）、季線位階（{tech['ma60_gap_pct']:+.2f}%）與法人籌碼，適合依趨勢分批進出。",
+                "summary": f"波段建議：{w_act}（{swing_sc}/100）。以季線（{tech['ma60']:,.2f}）為多空分水嶺，搭配月營收與法人共振判斷。",
                 "bullets": [
-                    f"趨勢依據：站穩季線 {tech['ma60']:,.2f} 上方有利波段延續；季線下宜控管部位。",
-                    "基本面追蹤：每月 10 日前檢視單月營收 YoY 是否維持成長動能。",
-                    "國際連動：留意國外新聞與美股同業財報對台股估值影響。",
+                    f"操作動作：{'股價具波段條件，可分 2–3 批於月線／季線附近承接。' if swing_sc >= 62 else ('季線與籌碼尚未完全同步，建議等站穩季線或外資轉連買再分批進場。' if swing_sc >= 48 else '波段結構轉空，持股逢反彈季線宜分批賣出降風險。')}",
+                    f"波段防守：若有效跌破 {stop_loss_swing:,.2f} 元且 3 日站不回，視為波段趨勢破壞。",
+                    "注意事項：每月 10 日前檢視單月營收 YoY 是否續強，並留意美股同業與外媒消息對估值的連動。",
                 ],
             },
             "long": {
                 "label": "長線 (6月+)",
                 "weights": "基本 65%・籌碼 20%・消息 15%",
                 "score": long_sc,
-                "rating": lr,
+                "action": l_act,
+                "rating": f"{l_act}｜{lr}",
                 "tone": lt,
-                "summary": f"長線綜合評分 {long_sc}/100。以毛利率、ROE、營收成長與目前本益比（{f'{pe_val:.2f}x' if pe_val else 'N/A'}）為核心配置評估。",
+                "summary": f"長線建議：{l_act}（{long_sc}/100）。核心看企業獲利品質（毛利／ROE）與目前本益比（{f'{pe_val:.2f}x' if pe_val else 'N/A'}）安全邊際。",
                 "bullets": [
-                    f"獲利品質：毛利率 {f'{gross_m}%' if gross_m is not None else 'N/A'}、ROE {f'{roe}%' if roe is not None else 'N/A'}。",
-                    f"估值與息收：PE {f'{pe_val:.2f}x' if pe_val else 'N/A'}、殖利率 {f'{div_yield_pct}%' if div_yield_pct is not None else 'N/A'}。",
-                    "長線紀律：每季財報確認毛利率與產業護城河是否維持原投資假設。",
+                    f"操作動作：{'基本面體質佳，適合逢回檔或定期定額分批長抱。' if long_sc >= 62 else ('基本面尚待觀察，建議等財報毛利率或營收年增率明顯回溫再建立長線部位。' if long_sc >= 48 else '基本面或估值保護不足，長線不建議重壓，既有部位宜檢視換股。')}",
+                    f"估值與體質：毛利率 {f'{gross_m}%' if gross_m is not None else 'N/A'}、ROE {f'{roe}%' if roe is not None else 'N/A'}、殖利率 {f'{div_yield_pct}%' if div_yield_pct is not None else 'N/A'}。",
+                    "注意事項：每季財報追蹤毛利率、營益率與產業競爭格局是否惡化，基本面反轉才是長線賣出訊號。",
                 ],
             },
         },

@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股個股全方位分析雲端網頁 App (Streamlit v5 — 支援 iPhone / iPad / 電腦)
+台股個股全方位分析雲端網頁 App (Streamlit v8 — 支援 iPhone / iPad / 電腦)
 升級重點：
-- 搜尋欄改用 st.form，輸入股號或中文名後直接按 Enter（或手機鍵盤前往）立即搜尋
-- 技術面升級為 4 層連動互動圖表：
-  1. K線 + 全均線（MA5/10/20/60/120/240 與布林通道可自由勾選）
-  2. 成交量 + 20日均量線
-  3. KD(9,3,3) 與 RSI(14) 副圖（含超買超賣參考線）
-  4. MACD(12,26,9) 副圖（DIF、慢線與紅綠柱狀體）
+- 移除上方多餘的短線／波段／長線切換按鈕
+- 綜合結論頁直接給出整體「買進／分批買進／觀望／減碼／賣出」明確建議、參考防守／壓力價位
+- 直接並排完整列出短線、波段、長線三個週期各自的操作建議與注意事項，一眼看完不用切換
 """
 
 from __future__ import annotations
@@ -22,7 +19,7 @@ import streamlit as st
 from analyzer_core import analyze_stock, fetch_all_tw_stocks, resolve_stock_query
 
 st.set_page_config(
-    page_title="台股個股全方位分析｜基本・技術・籌碼・國內外消息",
+    page_title="Stock helper｜台股基本・技術・籌碼・國內外消息",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -40,25 +37,38 @@ st.markdown(
         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
         color: #0f172a;
     }
+    .verdict-banner-up {
+        background: linear-gradient(135deg, #fef2f2 0%, #fff1f2 100%);
+        border: 2px solid #dc2626;
+        border-radius: 16px;
+        padding: 18px 20px;
+        color: #0f172a;
+    }
+    .verdict-banner-down {
+        background: linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 100%);
+        border: 2px solid #16a34a;
+        border-radius: 16px;
+        padding: 18px 20px;
+        color: #0f172a;
+    }
+    .verdict-banner-flat {
+        background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+        border: 2px solid #64748b;
+        border-radius: 16px;
+        padding: 18px 20px;
+        color: #0f172a;
+    }
     .horizon-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 14px;
-        padding: 14px 16px;
+        padding: 16px;
         height: 100%;
         color: #0f172a;
     }
-    .horizon-card-active {
-        background: #f8fafc;
-        border: 2px solid #1e3a8a;
-        border-radius: 14px;
-        padding: 14px 16px;
-        height: 100%;
-        color: #0f172a;
-    }
-    .badge-up { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 0.82rem; display: inline-block; }
-    .badge-down { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 0.82rem; display: inline-block; }
-    .badge-flat { background: #f8fafc; color: #475569; border: 1px solid #cbd5e1; padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 0.82rem; display: inline-block; }
+    .badge-up { background: #dc2626; color: #ffffff; padding: 3px 11px; border-radius: 999px; font-weight: 800; font-size: 0.85rem; display: inline-block; }
+    .badge-down { background: #16a34a; color: #ffffff; padding: 3px 11px; border-radius: 999px; font-weight: 800; font-size: 0.85rem; display: inline-block; }
+    .badge-flat { background: #475569; color: #ffffff; padding: 3px 11px; border-radius: 999px; font-weight: 800; font-size: 0.85rem; display: inline-block; }
     .news-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
@@ -72,18 +82,9 @@ st.markdown(
 )
 
 HORIZON_EXPLAIN = {
-    "short": {
-        "focus": "看「短線動能＋法人急攻」",
-        "desc": "以技術面 (45%) 與近 5 日籌碼 (40%) 為主，抓 1～2 週內的轉折、反彈或突破，重紀律停損。",
-    },
-    "swing": {
-        "focus": "看「季線趨勢＋營收與籌碼共振」",
-        "desc": "籌碼 (30%)、技術 (30%)、基本面 (25%) 均衡評估，抓 1～3 個月的主升段波段行情。",
-    },
-    "long": {
-        "focus": "看「獲利體質＋估值安全邊際」",
-        "desc": "以基本面與獲利品質 (65%) 為主，忽略短期雜訊，評估半年以上分批存股或長抱價值。",
-    },
+    "short": "重點看技術動能（45%）＋近 5 日籌碼（40%），抓 1～2 週轉折與停損紀律。",
+    "swing": "重點看籌碼（30%）＋季線趨勢（30%）＋營收（25%），抓 1～3 個月波段。",
+    "long": "重點看毛利、ROE 與估值安全邊際（65%），評估半年以上長抱配置價值。",
 }
 
 
@@ -95,6 +96,36 @@ def cached_catalog(token: str) -> list[dict[str, str]]:
 @st.cache_data(ttl=300, show_spinner=False)
 def cached_analyze(ticker: str, token: str) -> dict:
     return analyze_stock(ticker, token)
+
+
+def apply_crosshair(fig: go.Figure) -> go.Figure:
+    fig.update_layout(
+        hovermode="x unified",
+        spikedistance=-1,
+        hoverdistance=100,
+        hoverlabel=dict(
+            bgcolor="rgba(15, 23, 42, 0.94)",
+            bordercolor="#64748b",
+            font=dict(color="#f8fafc", size=12),
+        ),
+    )
+    fig.update_xaxes(
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikecolor="#94a3b8",
+        spikethickness=1.2,
+        spikedash="dash",
+    )
+    fig.update_yaxes(
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikecolor="#64748b",
+        spikethickness=1.0,
+        spikedash="dot",
+    )
+    return fig
 
 
 def get_default_token() -> str:
@@ -110,6 +141,7 @@ def build_full_markdown_report(data: dict) -> str:
     f = data["fundamentals"]
     t = data["technicals"]
     c = data["chips"]
+    ov = data["overall"]
     hs = data["horizons"]
 
     title_name = f"{m['ticker']} {m['name']}" if m["name"] != m["ticker"] else m["ticker"]
@@ -120,18 +152,22 @@ def build_full_markdown_report(data: dict) -> str:
 
     lines = [
         f"# {title_name} 全方位個股分析報告",
+        f"- **整體操作建議**：**{ov['action']}（{ov['desc']}｜總分 {ov['score']}/100）**",
         f"- **資料基準日**：{m['as_of']}（{m.get('price_source', '即時行情')}）｜**市場別**：{m['market']}",
         f"- **最新價**：{m['price']:,.2f} 元（日漲跌 {m['chg']:+.2f} / {m['chg_pct']:+.2f}%）｜**成交量**：{m['volume_lots']:,} 張",
-        f"- **關鍵價位**：近60日支撐 `{m['support']:,.2f}` ｜ 季線 `{ma60_str}` ｜ 近60日壓力 `{m['resist']:,.2f}`",
+        f"- **關鍵價位**：短線防守 `{ov['stop_loss_short']:,.2f}` ｜ 波段防守 `{ov['stop_loss_swing']:,.2f}` ｜ 季線 `{ma60_str}` ｜ 壓力目標 `{ov['target_resist']:,.2f}`",
         "",
-        "## 一、短線・波段・長線三週期結論對照",
-        f"- **短線（1–10日｜重技術與近5日籌碼）**：**{hs['short']['score']}/100 — {hs['short']['rating']}**",
-        f"  - {hs['short']['summary']}",
-        f"- **波段（1–3月｜重季線趨勢與營收籌碼共振）**：**{hs['swing']['score']}/100 — {hs['swing']['rating']}**",
-        f"  - {hs['swing']['summary']}",
-        f"- **長線（6月+｜重毛利、ROE與本益比位階）**：**{hs['long']['score']}/100 — {hs['long']['rating']}**",
-        f"  - {hs['long']['summary']}",
-        "",
+        "## 一、短線・波段・長線買賣建議與注意事項",
+    ]
+    for key in ["short", "swing", "long"]:
+        hd = hs[key]
+        lines.append(f"### {hd['label']}：**{hd['action']}**（{hd['score']}/100）")
+        lines.append(hd["summary"])
+        for b in hd["bullets"]:
+            lines.append(f"- {b}")
+        lines.append("")
+
+    lines.extend([
         "## 二、四大面向逐項診斷",
         f"1. **基本面（{s['fundamental']}/100）**：最新月營收 {rev_str}；毛利率 {f['gross_m'] if f['gross_m'] is not None else 'N/A'}%、營益率 {f['op_m'] if f['op_m'] is not None else 'N/A'}%、淨利率 {f['net_m'] if f['net_m'] is not None else 'N/A'}%、ROE {f['roe'] if f['roe'] is not None else 'N/A'}%；本益比 {m['pe'] or 'N/A'}x、殖利率 {f['div_yield'] if f['div_yield'] is not None else 'N/A'}%。",
         f"2. **技術面（{s['technical']}/100）**：RSI(14) = {t['rsi14']}（{t['rsi_desc']}）、KD(9,3,3) = ({t['k9']}/{t['d9']}，{t['kd_desc']}）、MACD 柱狀體 {t['macd_hist']:+.2f}（{t['macd_desc']}）、ATR(14) = {t['atr14']} 元、量比 {t['vol_ratio']}x（{t['vol_desc']}）。",
@@ -143,11 +179,13 @@ def build_full_markdown_report(data: dict) -> str:
         "",
         "## 四、核心風險與偏空警示（→ 為什麼需警戒）",
         *[f"- {p}" for p in data["bear_points"]],
-    ]
+        "",
+        "> 免責聲明：以上量化評分與買賣參考價位係依公開市場資料自動計算，僅供研究與決策輔助，非保證獲利之投資建議，請依個人風險承受度嚴守停損紀律。",
+    ])
     return "\n".join(lines)
 
 
-st.title("📈 台股個股全方位分析")
+st.title("📈 Stock helper")
 
 with st.sidebar:
     st.subheader("⚙️ 進階設定")
@@ -164,29 +202,18 @@ if "ticker" not in st.session_state:
 if "search_candidates" not in st.session_state:
     st.session_state["search_candidates"] = []
 
-# 使用 st.form 讓輸入股號或中文名後直接按 Enter（或手機鍵盤前往）即可送出搜尋
-c_form, c_hor = st.columns([3, 2])
-with c_form:
-    with st.form("stock_search_form", border=False):
-        fc1, fc2 = st.columns([3, 1])
-        with fc1:
-            query_input = st.text_input(
-                "輸入台股代號或中文股名",
-                value=st.session_state["ticker"],
-                placeholder="輸入股號或中文名後按 Enter（如 2330、台積電、貝爾威勒）",
-                label_visibility="collapsed",
-            ).strip()
-        with fc2:
-            submitted = st.form_submit_button("🔍 搜尋", type="primary", use_container_width=True)
-
-with c_hor:
-    horizon_label = st.radio(
-        "目前焦點週期",
-        ["短線 (1–10日)", "波段 (1–3月)", "長線 (6月+)"],
-        index=1,
-        horizontal=True,
-        label_visibility="collapsed",
-    )
+# 全寬搜尋表單（輸入股號或中文名後直接按 Enter 即可搜尋）
+with st.form("stock_search_form", border=False):
+    fc1, fc2 = st.columns([4, 1])
+    with fc1:
+        query_input = st.text_input(
+            "輸入台股代號或中文股名",
+            value=st.session_state["ticker"],
+            placeholder="輸入股號或中文名後按 Enter（如 2330、台積電、貝爾威勒、聯發科）",
+            label_visibility="collapsed",
+        ).strip()
+    with fc2:
+        submitted = st.form_submit_button("🔍 搜尋", type="primary", use_container_width=True)
 
 if submitted and query_input:
     resolved_id, candidates = resolve_stock_query(query_input, catalog)
@@ -217,8 +244,6 @@ for col, (code, label) in zip(preset_cols, presets):
         st.session_state["search_candidates"] = []
         st.rerun()
 
-horizon_map = {"短線 (1–10日)": "short", "波段 (1–3月)": "swing", "長線 (6月+)": "long"}
-horizon_key = horizon_map[horizon_label]
 active_ticker = st.session_state["ticker"]
 
 with st.spinner(f"正在即時抓取 {active_ticker} 基本面、技術面、籌碼面與國內外新聞..."):
@@ -230,7 +255,7 @@ with st.spinner(f"正在即時抓取 {active_ticker} 基本面、技術面、籌
 
 m = data["meta"]
 s = data["scores"]
-h = data["horizons"][horizon_key]
+ov = data["overall"]
 
 title_parts = [m["ticker"]]
 if m["name"] and m["name"] != m["ticker"]:
@@ -243,7 +268,7 @@ hm1, hm2, hm3, hm4 = st.columns(4)
 hm1.metric("最新成交／收盤價", f"{m['price']:,.2f}", f"{m['chg']:+.2f} ({m['chg_pct']:+.2f}%)", delta_color="inverse")
 hm2.metric("季線 (60MA) 乖離", f"{m['ma60_gap_pct']:+.2f}%" if m.get("has_ma60", True) else "N/A", f"季線 {m['ma60']:,.2f}" if m.get("has_ma60", True) else "未滿60日", delta_color="off")
 hm3.metric("本益比 (PE)", f"{m['pe']:.2f}x" if m["pe"] else "N/A", f"PBR {m['pbr']}x" if m.get("pbr") else (f"市值 {m['market_cap_b']/1000:.2f} 兆" if m["market_cap_b"] else ""), delta_color="off")
-hm4.metric(f"{h['label']} 評分", f"{h['score']} / 100", h["rating"].split("｜")[0], delta_color="off")
+hm4.metric("整體操作建議", ov["action"], f"綜合評分 {ov['score']} / 100", delta_color="off")
 
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🎯 綜合結論",
@@ -254,8 +279,56 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🌍 國內外消息",
 ])
 
-# ==================== TAB 1: SUMMARY & 3-HORIZON COMPARISON ====================
+# ==================== TAB 1: OVERALL BUY/SELL VERDICT + ALL 3 HORIZONS ====================
 with tab1:
+    # 1. 整體買賣建議大橫幅
+    banner_cls = "verdict-banner-up" if ov["tone"] == "up" else ("verdict-banner-down" if ov["tone"] == "down" else "verdict-banner-flat")
+    badge_cls = "badge-up" if ov["tone"] == "up" else ("badge-down" if ov["tone"] == "down" else "badge-flat")
+    st.markdown(
+        f"""
+        <div class="{banner_cls}">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:8px;">
+            <span class="{badge_cls}" style="font-size:1rem;padding:4px 14px;">{ov['action']}</span>
+            <span style="font-size:1.15rem;font-weight:800;color:#0f172a;">{ov['desc']}（總分 {ov['score']} / 100）</span>
+          </div>
+          <div style="font-size:0.9rem;color:#334155;line-height:1.55;">{ov['summary']}</div>
+          <div style="margin-top:10px;font-size:0.84rem;font-weight:700;color:#1e293b;">
+            參考價位｜短線防守：<code>{ov['stop_loss_short']:,.2f}</code>　｜　波段防守：<code>{ov['stop_loss_swing']:,.2f}</code>　｜　季線：<code>{m['ma60']:,.2f}</code>　｜　壓力／停利參考：<code>{ov['target_resist']:,.2f}</code>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.write("")
+
+    # 2. 直接並排展開「短線・波段・長線」三週期完整建議與注意事項（不需切換）
+    st.markdown("#### ⏱️ 短線・波段・長線操作建議與注意事項")
+    hc_cols = st.columns(3)
+    for col, key in zip(hc_cols, ["short", "swing", "long"]):
+        hd = data["horizons"][key]
+        h_badge = "badge-up" if hd["tone"] == "up" else ("badge-down" if hd["tone"] == "down" else "badge-flat")
+        bullets_html = "".join(f"<li style='margin-bottom:5px;'>{b}</li>" for b in hd["bullets"])
+        col.markdown(
+            f"""
+            <div class="horizon-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <span style="font-size:1rem;font-weight:800;color:#0f172a;">{hd['label']}</span>
+                <span class="{h_badge}">{hd['action']}</span>
+              </div>
+              <div style="font-size:0.76rem;color:#64748b;margin-bottom:8px;">{HORIZON_EXPLAIN[key]}</div>
+              <div style="font-size:0.85rem;font-weight:700;color:#1e3a8a;margin-bottom:6px;">評分：{hd['score']} / 100（{hd['weights']}）</div>
+              <ul style="font-size:0.8rem;color:#334155;padding-left:18px;margin:0;line-height:1.5;">
+                {bullets_html}
+              </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.write("")
+
+    # 3. 四大面向分數卡 + 雷達圖
     p_cols = st.columns(4)
     pillars = [
         ("基本面", s["fundamental"], data["pillar_summaries"]["fundamental"]),
@@ -269,7 +342,7 @@ with tab1:
             f"""
             <div class="score-card">
               <div style="font-size:0.85rem;color:#64748b;font-weight:600;">{name}</div>
-              <div style="font-size:1.9rem;font-weight:800;color:{color};margin:2px 0;">{sc}<span style="font-size:0.85rem;color:#94a3b8;"> / 100</span></div>
+              <div style="font-size:1.85rem;font-weight:800;color:{color};margin:2px 0;">{sc}<span style="font-size:0.85rem;color:#94a3b8;"> / 100</span></div>
               <div style="font-size:0.78rem;color:#475569;line-height:1.45;">{summary}</div>
             </div>
             """,
@@ -277,40 +350,17 @@ with tab1:
         )
 
     st.write("")
-    st.markdown("#### ⏱️ 短線・波段・長線差在哪？（三週期並排比較）")
-    hc_cols = st.columns(3)
-    for col, key in zip(hc_cols, ["short", "swing", "long"]):
-        hd = data["horizons"][key]
-        ex = HORIZON_EXPLAIN[key]
-        card_cls = "horizon-card-active" if key == horizon_key else "horizon-card"
-        badge_cls = "badge-up" if hd["tone"] == "up" else ("badge-down" if hd["tone"] == "down" else "badge-flat")
-        active_tag = " ⭐ 目前焦點" if key == horizon_key else ""
-        col.markdown(
-            f"""
-            <div class="{card_cls}">
-              <div style="font-size:0.95rem;font-weight:800;color:#0f172a;">{hd['label']}{active_tag}</div>
-              <div style="font-size:0.8rem;font-weight:700;color:#1e3a8a;margin-top:2px;">{ex['focus']}</div>
-              <div style="font-size:0.75rem;color:#64748b;margin:4px 0 8px 0;line-height:1.4;">{ex['desc']}</div>
-              <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-                <span style="font-size:1.45rem;font-weight:800;color:#0f172a;">{hd['score']}</span>
-                <span class="{badge_cls}">{hd['rating']}</span>
-              </div>
-              <div style="font-size:0.75rem;color:#475569;">權重：{hd['weights']}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    st.write("")
-    vc1, vc2 = st.columns([3, 2])
-    with vc1:
-        st.markdown(f"#### 目前焦點：{h['label']} 操作重點")
-        st.write(h["summary"])
-        for b in h["bullets"]:
-            st.markdown(f"- {b}")
-        st.info(f"關鍵價位參考｜支撐：**{m['support']:,.2f}** ｜ 季線：**{m['ma60']:,.2f}** ｜ 壓力：**{m['resist']:,.2f}**")
-
-    with vc2:
+    b1, b2, b3 = st.columns([2, 2, 2])
+    with b1:
+        st.markdown("##### 🔴 核心偏多依據（→ 為什麼看多）")
+        for pt in data["bull_points"]:
+            st.success(pt)
+    with b2:
+        st.markdown("##### 🟢 核心風險與警示（→ 為什麼需警戒）")
+        for pt in data["bear_points"]:
+            st.warning(pt)
+    with b3:
+        st.markdown("##### 🧭 四大面向雷達分佈")
         radar = go.Figure(
             data=go.Scatterpolar(
                 r=[s["fundamental"], s["technical"], s["chips"], s["news"], s["fundamental"]],
@@ -323,20 +373,12 @@ with tab1:
         radar.update_layout(
             polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
             showlegend=False,
-            height=290,
-            margin=dict(l=30, r=30, t=20, b=20),
+            height=260,
+            margin=dict(l=25, r=25, t=15, b=15),
         )
         st.plotly_chart(radar, use_container_width=True)
 
-    b1, b2 = st.columns(2)
-    with b1:
-        st.markdown("##### 🔴 核心偏多依據（→ 為什麼看多）")
-        for pt in data["bull_points"]:
-            st.success(pt)
-    with b2:
-        st.markdown("##### 🟢 核心風險與偏空警示（→ 為什麼需警戒）")
-        for pt in data["bear_points"]:
-            st.warning(pt)
+    st.caption("⚠️ 免責聲明：以上量化評分與買賣參考位係依公開數據自動推算，僅供投資研究輔助，請依個人風險承受度嚴守停損紀律。")
 
 # ==================== TAB 2: DEDICATED FULL REPORT PAGE ====================
 with tab2:
@@ -363,7 +405,7 @@ with tab3:
             fig_rev.add_trace(go.Bar(x=rdf["month"], y=rdf["rev_b"], name="營收 (億元)", marker_color="#1e3a8a"), secondary_y=False)
             fig_rev.add_trace(go.Scatter(x=rdf["month"], y=rdf["yoy"], name="YoY (%)", line=dict(color="#dc2626", width=2.5)), secondary_y=True)
             fig_rev.update_layout(height=340, margin=dict(l=10, r=10, t=20, b=10), legend=dict(orientation="h", y=1.12))
-            st.plotly_chart(fig_rev, use_container_width=True)
+            st.plotly_chart(apply_crosshair(fig_rev), use_container_width=True)
         else:
             st.info("FinMind 暫無此檔月營收資料（新掛牌／ETF 或額度限制時會略過）。")
 
@@ -373,7 +415,7 @@ with tab3:
             pdf = pd.DataFrame(f["pe_history"])
             fig_pe = go.Figure(go.Scatter(x=pdf["date"], y=pdf["pe"], mode="lines", fill="tozeroy", line=dict(color="#7c3aed", width=2)))
             fig_pe.update_layout(height=340, margin=dict(l=10, r=10, t=20, b=10), yaxis_title="PE (x)")
-            st.plotly_chart(fig_pe, use_container_width=True)
+            st.plotly_chart(apply_crosshair(fig_pe), use_container_width=True)
         else:
             st.info("暫無歷史 PE 序列資料。")
 
@@ -402,7 +444,6 @@ with tab4:
         subplot_titles=("K線與均線系統", "成交量 (張) 與 20日均量", "KD (9,3,3) 與 RSI (14)", "MACD (12,26,9)"),
     )
 
-    # Row 1: K-line + Selected MAs & Bollinger Bands
     fig_k.add_trace(
         go.Candlestick(
             x=tdf["date_str"], open=tdf["Open"], high=tdf["High"], low=tdf["Low"], close=tdf["Close"],
@@ -427,20 +468,17 @@ with tab4:
         fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["bb_upper"], name="布林上軌", line=dict(color="#94a3b8", width=1, dash="dot")), row=1, col=1)
         fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["bb_lower"], name="布林下軌", line=dict(color="#94a3b8", width=1, dash="dot"), fill="tonexty", fillcolor="rgba(148,163,184,0.10)"), row=1, col=1)
 
-    # Row 2: Volume + MA20 Volume
     vol_colors = ["#dc2626" if c >= o else "#16a34a" for c, o in zip(tdf["Close"], tdf["Open"])]
     fig_k.add_trace(go.Bar(x=tdf["date_str"], y=tdf["Volume"] / 1000.0, name="成交量", marker_color=vol_colors, showlegend=False), row=2, col=1)
     if "vol_ma20" in tdf.columns:
         fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["vol_ma20"] / 1000.0, name="20日均量", line=dict(color="#f59e0b", width=1.4), showlegend=False), row=2, col=1)
 
-    # Row 3: KD + RSI
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["k9"], name="K(9)", line=dict(color="#dc2626", width=1.6)), row=3, col=1)
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["d9"], name="D(9)", line=dict(color="#2563eb", width=1.6)), row=3, col=1)
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["rsi14"], name="RSI(14)", line=dict(color="#a855f7", width=1.4, dash="dot")), row=3, col=1)
     fig_k.add_hline(y=80, line_dash="dash", line_color="#94a3b8", line_width=0.8, row=3, col=1)
     fig_k.add_hline(y=20, line_dash="dash", line_color="#94a3b8", line_width=0.8, row=3, col=1)
 
-    # Row 4: MACD
     macd_colors = ["#dc2626" if v >= 0 else "#16a34a" for v in tdf["macd_hist"]]
     fig_k.add_trace(go.Bar(x=tdf["date_str"], y=tdf["macd_hist"], name="MACD 柱", marker_color=macd_colors, showlegend=False), row=4, col=1)
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["dif"], name="DIF 快線", line=dict(color="#f59e0b", width=1.5)), row=4, col=1)
@@ -459,7 +497,7 @@ with tab4:
             font=dict(size=11),
         ),
     )
-    st.plotly_chart(fig_k, use_container_width=True)
+    st.plotly_chart(apply_crosshair(fig_k), use_container_width=True)
 
     tk1, tk2, tk3, tk4 = st.columns(4)
     tk1.metric("RSI (14) 強弱指標", f"{t['rsi14']}", t["rsi_desc"], delta_color="off")
@@ -474,7 +512,7 @@ with tab4:
         st.markdown(
             """
             - **MA5／10／20／60／120／240 均線**：分別代表 1 週、2 週、1 月、1 季、半年、1 年的平均買進成本。均線由上到下多頭排列（短均在長均之上）代表趨勢強勢；**季線 (MA60)** 通常是波段生命線。
-            - **布林通道**：用 20 日均線 ± 2 個標準差畫出的軌道，碰上軌常代表短線偏熱、碰下軌常代表跌深或弱勢。
+            - **布林通道 `(20, 2)`**：以 MA20 月線為中軌，上下各加減 2 倍標準差；碰上軌常代表短線偏熱、碰下軌常代表跌深或弱勢。
             - **RSI (14) 相對強弱指標（0～100）**：衡量買盤力道。**50 以上偏多、70 以上短線過熱（留意追高風險）、30 以下超賣（留意跌深反彈）**。
             - **KD (9,3,3) 隨機指標（0～100）**：短線轉折指標。**K 線 > D 線（黃金交叉）偏多、K 線 < D 線（死亡交叉）偏弱**；80 以上為高檔過熱區、20 以下為低檔超賣區。
             - **MACD (12,26,9)**：波段動能方向。**紅柱（>0）代表多頭趨勢延續、綠柱（<0）代表空頭修正**；DIF 向上穿過慢線、柱狀體由綠翻紅常是波段轉強訊號。
@@ -500,7 +538,7 @@ with tab5:
         fig_c.add_trace(go.Bar(x=cdf["date"], y=cdf["trust"], name="投信 (張)", marker_color="#2563eb"))
         fig_c.add_trace(go.Bar(x=cdf["date"], y=cdf["dealer"], name="自營商 (張)", marker_color="#f59e0b"))
         fig_c.update_layout(barmode="group", height=350, margin=dict(l=10, r=10, t=20, b=10), legend=dict(orientation="h", y=1.12))
-        st.plotly_chart(fig_c, use_container_width=True)
+        st.plotly_chart(apply_crosshair(fig_c), use_container_width=True)
     else:
         st.info("FinMind 暫無此檔近期三大法人買賣超資料，建議點下方網站連結查詢。")
 
