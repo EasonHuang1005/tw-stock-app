@@ -397,7 +397,7 @@ with tab4:
         rows=4,
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.04,
+        vertical_spacing=0.06,
         row_heights=[0.46, 0.14, 0.20, 0.20],
         subplot_titles=("K線與均線系統", "成交量 (張) 與 20日均量", "KD (9,3,3) 與 RSI (14)", "MACD (12,26,9)"),
     )
@@ -447,10 +447,17 @@ with tab4:
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["macd_sig"], name="MACD 慢線", line=dict(color="#0ea5e9", width=1.5)), row=4, col=1)
 
     fig_k.update_layout(
-        height=760,
+        height=820,
         xaxis_rangeslider_visible=False,
-        margin=dict(l=10, r=10, t=30, b=10),
-        legend=dict(orientation="h", y=1.04),
+        margin=dict(l=10, r=10, t=42, b=95),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.05,
+            xanchor="center",
+            x=0.5,
+            font=dict(size=11),
+        ),
     )
     st.plotly_chart(fig_k, use_container_width=True)
 
