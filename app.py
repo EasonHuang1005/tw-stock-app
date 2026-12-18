@@ -476,8 +476,8 @@ with tab4:
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["k9"], name="K(9)", line=dict(color="#dc2626", width=1.6)), row=3, col=1)
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["d9"], name="D(9)", line=dict(color="#2563eb", width=1.6)), row=3, col=1)
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["rsi14"], name="RSI(14)", line=dict(color="#a855f7", width=1.4, dash="dot")), row=3, col=1)
-    fig_k.add_hline(y=80, line_dash="dash", line_color="#94a3b8", line_width=0.8, row=3, col=1)
-    fig_k.add_hline(y=20, line_dash="dash", line_color="#94a3b8", line_width=0.8, row=3, col=1)
+    fig_k.add_shape(type="line", xref="paper", x0=0, x1=1, yref="y3", y0=80, y1=80, line=dict(dash="dash", color="#94a3b8", width=0.8))
+    fig_k.add_shape(type="line", xref="paper", x0=0, x1=1, yref="y3", y0=20, y1=20, line=dict(dash="dash", color="#94a3b8", width=0.8))
 
     macd_colors = ["#dc2626" if v >= 0 else "#16a34a" for v in tdf["macd_hist"]]
     fig_k.add_trace(go.Bar(x=tdf["date_str"], y=tdf["macd_hist"], name="MACD 柱", marker_color=macd_colors, showlegend=False), row=4, col=1)
@@ -485,7 +485,7 @@ with tab4:
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["macd_sig"], name="MACD 慢線", line=dict(color="#0ea5e9", width=1.5)), row=4, col=1)
 
     # 讓四層子圖共用底部單一主 X 軸 (x4)，使垂直十字準線貫穿全圖，且懸停一次連動顯示該日 K線＋量＋KD/RSI＋MACD
-    # 同時隱藏未使用的 x1~x3 並關閉 x4 的 rangeslider，避免座標軸拉回 1970 或底部出現拉桿擋住圖例
+    # 使用 category 類別軸可徹底避免 Plotly 將空值/K線與柱狀圖混用時把時間軸拉回 1970 年，並自動去除週末休市空白
     fig_k.update_traces(xaxis="x4")
     fig_k.update_xaxes(rangeslider_visible=False)
     fig_k.update_layout(
@@ -493,7 +493,12 @@ with tab4:
         xaxis=dict(visible=False),
         xaxis2=dict(visible=False),
         xaxis3=dict(visible=False),
-        xaxis4=dict(rangeslider=dict(visible=False), autorange=True),
+        xaxis4=dict(
+            type="category",
+            nticks=8,
+            tickangle=0,
+            rangeslider=dict(visible=False),
+        ),
         margin=dict(l=10, r=10, t=42, b=95),
         legend=dict(
             orientation="h",
