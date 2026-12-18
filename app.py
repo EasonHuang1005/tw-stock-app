@@ -484,6 +484,8 @@ with tab4:
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["dif"], name="DIF 快線", line=dict(color="#f59e0b", width=1.5)), row=4, col=1)
     fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["macd_sig"], name="MACD 慢線", line=dict(color="#0ea5e9", width=1.5)), row=4, col=1)
 
+    # 讓四層子圖共用底部單一主 X 軸 (x4)，使垂直十字準線貫穿全圖，且懸停一次連動顯示該日 K線＋量＋KD/RSI＋MACD
+    fig_k.update_traces(xaxis="x4")
     fig_k.update_layout(
         height=820,
         xaxis_rangeslider_visible=False,
