@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股個股全方位分析核心模組 (Cloud / Streamlit 版 v2)
-整合：
-- 證交所 / 櫃買中心官方即時行情 API (mis.twse.com.tw)：取得今日即時／收盤價與官方中文股名
-- Yahoo Finance (.TW / .TWO)：取得歷史日線，並自動銜接「興櫃轉上市／上櫃」歷史資料
-- FinMind Open API：取得官方中文名稱、產業別、月營收、PE、三大法人、融資融券
-- Google News RSS：台灣繁中 + 國外英文外媒新聞與多空情緒評分
+台股個股全方位分析核心模組 (Cloud / Streamlit 版 v4)
+升級重點：
+1. 支援「中文股名」與「股號」雙向搜尋（自動載入 FinMind 全台股清單 + 內建對照）
+2. 基本面全面補齊 FinMind 官方財報備援（毛利率、營益率、淨利率、ROE、殖利率、PBR），
+   徹底解決雲端主機 Yahoo Finance `.info` 限流導致顯示 N/A 的問題
+3. 技術指標附加即時白話狀態解讀（RSI、KD、MACD、ATR、量比、季線乖離）
 """
 
 from __future__ import annotations
@@ -68,9 +68,11 @@ def _safe_float(val: Any) -> float | None:
         return None
 
 
-def finmind_get(dataset: str, data_id: str, start_date: str = "", token: str = "") -> pd.DataFrame:
+def finmind_get(dataset: str, data_id: str = "", start_date: str = "", token: str = "") -> pd.DataFrame:
     url = "https://api.finmindtrade.com/api/v4/data"
-    params: dict[str, str] = {"dataset": dataset, "data_id": data_id}
+    params: dict[str, str] = {"dataset": dataset}
+    if data_id:
+        params["data_id"] = data_id
     if start_date:
         params["start_date"] = start_date
     if token:
@@ -86,11 +88,59 @@ def finmind_get(dataset: str, data_id: str, start_date: str = "", token: str = "
     return pd.DataFrame()
 
 
+def fetch_all_tw_stocks(token: str = "") -> list[dict[str, str]]:
+    """
+    載入全台股代號與中文名稱清單（用於支援中文名稱搜尋）。
+    """
+    df = finmind_get("TaiwanStockInfo", "", "", token)
+    stocks: dict[str, dict[str, str]] = {}
+    for code, (zh, _, _) in KNOWN_STOCKS.items():
+        stocks[code] = {"id": code, "name": zh, "type": ""}
+    if not df.empty and "stock_id" in df.columns and "stock_name" in df.columns:
+        df = df.drop_duplicates(subset=["stock_id"], keep="last")
+        for _, r in df.iterrows():
+            sid = str(r["stock_id"]).strip()
+            sname = str(r["stock_name"]).strip()
+            stype = str(r.get("type") or "").strip().lower()
+            if sid and sname:
+                stocks[sid] = {"id": sid, "name": sname, "type": stype}
+    return list(stocks.values())
+
+
+def resolve_stock_query(query: str, catalog: list[dict[str, str]]) -> tuple[str | None, list[dict[str, str]]]:
+    """
+    解析使用者輸入（股號、中文全名、中文關鍵字或英文名）：
+    回傳 (唯一匹配股號或 None, 候選清單)。
+    """
+    q = re.sub(r"\.(TW|TWO)$", "", query.strip(), flags=re.IGNORECASE)
+    if not q:
+        return None, []
+
+    # 1. 若輸入純股號格式（如 2330、0050、00919、6488）
+    if re.fullmatch(r"[0-9A-Za-z]{4,6}", q) and any(ch.isdigit() for ch in q):
+        return q.upper(), []
+
+    # 2. 精準匹配中文名稱
+    q_low = q.lower()
+    exact = [s for s in catalog if s["name"].lower() == q_low]
+    if len(exact) == 1:
+        return exact[0]["id"], exact
+
+    # 3. 精準匹配 KNOWN_STOCKS 英文名
+    for code, (zh, en, _) in KNOWN_STOCKS.items():
+        if q_low in (zh.lower(), en.lower()):
+            return code, [{"id": code, "name": zh, "type": ""}]
+
+    # 4. 模糊匹配中文名稱（例如輸入「台積」、「聯發」、「貝爾」、「富邦」）
+    partial = [s for s in catalog if q_low in s["name"].lower() or q_low in s["id"].lower()]
+    # 優先排序：名稱開頭符合、且為純數字4碼個股
+    partial.sort(key=lambda s: (0 if s["name"].lower().startswith(q_low) else 1, 0 if re.fullmatch(r"\d{4}", s["id"]) else 1, len(s["name"])))
+    if len(partial) == 1:
+        return partial[0]["id"], partial
+    return None, partial[:12]
+
+
 def fetch_tw_official_quote(ticker: str) -> dict[str, Any]:
-    """
-    查詢證交所 / 櫃買中心官方即時行情 API (mis.twse.com.tw)
-    可即時取得盤中／收盤最新價、今日日期與官方中文簡稱（包含剛轉上市的新股）。
-    """
     url = f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_{ticker}.tw|otc_{ticker}.tw&json=1&delay=0"
     try:
         resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
@@ -102,14 +152,13 @@ def fetch_tw_official_quote(ticker: str) -> dict[str, Any]:
                 continue
             ex = (item.get("ex") or "").lower()
             market = "上市" if ex == "tse" else ("上櫃" if ex == "otc" else "台股")
-            # z 為最新成交價；若盤中暫無成交則參考買賣價或昨收 y
             price = _safe_float(item.get("z"))
             prev_close = _safe_float(item.get("y"))
             open_p = _safe_float(item.get("o")) or price or prev_close
             high_p = _safe_float(item.get("h")) or price or prev_close
             low_p = _safe_float(item.get("l")) or price or prev_close
-            vol_lots = _safe_float(item.get("v"))  # mis.twse 的 v 單位即為「張」
-            raw_d = (item.get("d") or "").strip()  # YYYYMMDD
+            vol_lots = _safe_float(item.get("v"))
+            raw_d = (item.get("d") or "").strip()
             date_str = f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 else None
             return {
                 "name": name,
@@ -129,7 +178,6 @@ def fetch_tw_official_quote(ticker: str) -> dict[str, Any]:
 
 
 def fetch_finmind_stock_meta(ticker: str, token: str = "") -> dict[str, str]:
-    """從 FinMind TaiwanStockInfo 取得官方中文股名、市場別與產業別。"""
     df = finmind_get("TaiwanStockInfo", ticker, "", token)
     if df.empty:
         return {}
@@ -141,6 +189,63 @@ def fetch_finmind_stock_meta(ticker: str, token: str = "") -> dict[str, str]:
         "industry": str(row.get("industry_category") or "").strip(),
         "market": market_map.get(t_raw, ""),
     }
+
+
+def fetch_finmind_ratios(ticker: str, token: str = "") -> dict[str, float | None]:
+    """
+    從 FinMind 損益表 (TaiwanStockFinancialStatements) 與資產負債表 (TaiwanStockBalanceSheet)
+    計算最新一季毛利率、營益率、淨利率與近四季年化 ROE，作為 Yahoo `.info` 限流時的可靠備援。
+    """
+    start_fs = (dt.date.today() - dt.timedelta(days=560)).strftime("%Y-%m-%d")
+    fs = finmind_get("TaiwanStockFinancialStatements", ticker, start_fs, token)
+    out: dict[str, float | None] = {"gross_m": None, "op_m": None, "net_m": None, "roe": None}
+    if fs.empty or "type" not in fs.columns or "value" not in fs.columns:
+        return out
+
+    piv = fs.pivot_table(index="date", columns="type", values="value", aggfunc="last").sort_index()
+    if piv.empty:
+        return out
+
+    def pick_col(candidates: list[str]) -> str | None:
+        for c in candidates:
+            if c in piv.columns:
+                return c
+        return None
+
+    rev_c = pick_col(["Revenue", "TotalOperatingRevenue"])
+    gp_c = pick_col(["GrossProfit", "GrossProfitFromOperations"])
+    op_c = pick_col(["OperatingIncome", "NetOperatingIncome"])
+    ni_c = pick_col(["IncomeAfterTaxes", "ProfitLossAttributableToOwnersOfParent", "NetIncome"])
+
+    last_row = piv.iloc[-1]
+    rev_v = _safe_float(last_row.get(rev_c)) if rev_c else None
+    if rev_v and rev_v > 0:
+        if gp_c and _safe_float(last_row.get(gp_c)) is not None:
+            out["gross_m"] = round(_safe_float(last_row.get(gp_c)) / rev_v * 100, 1)  # type: ignore[operator]
+        if op_c and _safe_float(last_row.get(op_c)) is not None:
+            out["op_m"] = round(_safe_float(last_row.get(op_c)) / rev_v * 100, 1)  # type: ignore[operator]
+        if ni_c and _safe_float(last_row.get(ni_c)) is not None:
+            out["net_m"] = round(_safe_float(last_row.get(ni_c)) / rev_v * 100, 1)  # type: ignore[operator]
+
+    # 計算近四季 ROE
+    if ni_c and len(piv) >= 1:
+        recent_ni = piv[ni_c].dropna().tail(4)
+        bs = finmind_get("TaiwanStockBalanceSheet", ticker, start_fs, token)
+        if not bs.empty and "type" in bs.columns and "value" in bs.columns:
+            bpiv = bs.pivot_table(index="date", columns="type", values="value", aggfunc="last").sort_index()
+            eq_c = None
+            for cand in ["Equity", "EquityAttributableToOwnersOfParent", "TotalEquity"]:
+                if cand in bpiv.columns:
+                    eq_c = cand
+                    break
+            if eq_c:
+                eq_v = _safe_float(bpiv[eq_c].dropna().iloc[-1]) if not bpiv[eq_c].dropna().empty else None
+                if eq_v and eq_v > 0 and len(recent_ni) > 0:
+                    # 若不足 4 季則年化估算
+                    ann_ni = float(recent_ni.sum()) * (4.0 / len(recent_ni))
+                    out["roe"] = round(ann_ni / eq_v * 100, 1)
+
+    return out
 
 
 def _normalize_yf_df(hist: pd.DataFrame) -> pd.DataFrame:
@@ -156,11 +261,6 @@ def _normalize_yf_df(hist: pd.DataFrame) -> pd.DataFrame:
 
 
 def fetch_price_history(ticker: str, official_quote: dict[str, Any]) -> tuple[str, pd.DataFrame, dict[str, Any]]:
-    """
-    同時檢查 .TW 與 .TWO：
-    - 若剛「興櫃轉上市」，會自動將 .TWO 舊歷史與 .TW 新掛牌資料銜接，避免抓到已終止交易的舊資料。
-    - 若證交所／櫃買官方即時 API 有更新日期的今日報價，直接更新／附加最新今日 K 棒。
-    """
     dfs: dict[str, pd.DataFrame] = {}
     infos: dict[str, dict[str, Any]] = {}
     for suffix in (".TW", ".TWO"):
@@ -177,9 +277,8 @@ def fetch_price_history(ticker: str, official_quote: dict[str, Any]) -> tuple[st
             pass
 
     if not dfs and not official_quote.get("price"):
-        raise ValueError(f"查無 {ticker} 的行情資料，請確認台股代號是否正確。")
+        raise ValueError(f"查無 {ticker} 的行情資料，請確認台股代號或中文名稱是否正確。")
 
-    # 決定市場別與合併歷史（優先 .TW；若 .TW 是剛轉上市的新股，把 .TWO 較早歷史接在前面）
     if ".TW" in dfs and ".TWO" in dfs:
         tw_df = dfs[".TW"]
         two_df = dfs[".TWO"]
@@ -204,7 +303,6 @@ def fetch_price_history(ticker: str, official_quote: dict[str, Any]) -> tuple[st
     if official_quote.get("market"):
         market_label = official_quote["market"]
 
-    # 用官方即時／收盤報價補齊或覆蓋今日最新一根 K 棒（解決 Yahoo 盤中與盤後延遲）
     oq_date = official_quote.get("date")
     oq_price = official_quote.get("price")
     if oq_date and oq_price is not None:
@@ -274,7 +372,6 @@ def compute_technicals(df_in: pd.DataFrame, official_quote: dict[str, Any]) -> d
     prev = df.iloc[-2] if len(df) >= 2 else latest
     price = float(latest["Close"])
 
-    # 若官方報價有提供今日參考昨收 (y)（例如新掛牌首日承銷參考價），優先用官方昨收算日漲跌
     if official_quote.get("date") == latest["date_str"] and official_quote.get("prev_close"):
         prev_close = float(official_quote["prev_close"])
     else:
@@ -297,6 +394,16 @@ def compute_technicals(df_in: pd.DataFrame, official_quote: dict[str, Any]) -> d
     support = float(recent_60["Low"].min())
     resist = float(recent_60["High"].max())
 
+    # 白話解讀標籤
+    rsi_desc = "過熱區 (>70，慎防追高)" if rsi14 >= 70 else ("偏強多頭 (55–70)" if rsi14 >= 55 else ("超賣區 (<30，留意反彈)" if rsi14 <= 30 else ("偏弱整理 (30–45)" if rsi14 <= 45 else "中性平衡 (45–55)")))
+    kd_desc = "黃金交叉偏多（K > D）" if k9 > d9 else "死亡交叉偏弱（K < D）"
+    if k9 >= 80:
+        kd_desc += "・高檔鈍化／過熱"
+    elif k9 <= 20:
+        kd_desc += "・低檔超賣區"
+    macd_desc = "紅柱多頭動能" if macd_hist > 0 else "綠柱空頭修正"
+    vol_desc = "明顯放量 (>1.5x)" if vol_ratio >= 1.5 else ("量能萎縮 (<0.7x)" if vol_ratio <= 0.7 else "量能溫和正常")
+
     score = 50
     score += 10 if price > ma20 else -10
     if ma60 is not None:
@@ -315,8 +422,8 @@ def compute_technicals(df_in: pd.DataFrame, official_quote: dict[str, Any]) -> d
     ma60_text = f"季線（{ma60:,.2f}）{'之上' if price >= ma60 else '之下'}（季線乖離 {ma60_gap:+.2f}%）" if ma60 else "尚無完整 60 日季線資料"
     notes = [
         f"最新價 {price:,.2f} 元（日漲跌 {chg:+.2f} / {chg_pct:+.2f}%），位於月線（{ma20:,.2f}）{'之上' if price >= ma20 else '之下'}、{ma60_text}。",
-        f"動能指標：RSI(14) = {rsi14:.1f}、KD(9,3,3) = ({k9:.1f} / {d9:.1f}) {'黃金交叉偏多' if k9 > d9 else '死叉整理'}、MACD 柱狀體 {macd_hist:+.2f}。",
-        f"波動與量能：ATR(14) = {atr14:.2f} 元（單日波動約 {atr14 / price * 100 if price else 0:.1f}%），成交量為 20 日均量 {vol_ratio:.2f} 倍；近 60 日區間 {support:,.2f} ～ {resist:,.2f} 元。",
+        f"動能指標：RSI(14) = {rsi14:.1f}（{rsi_desc}）、KD(9,3,3) = ({k9:.1f} / {d9:.1f}，{kd_desc}）、MACD 柱狀體 {macd_hist:+.2f}（{macd_desc}）。",
+        f"波動與量能：ATR(14) = {atr14:.2f} 元（平均單日震幅約 {atr14 / price * 100 if price else 0:.1f}%），成交量為 20 日均量 {vol_ratio:.2f} 倍（{vol_desc}）。",
     ]
 
     return {
@@ -330,11 +437,16 @@ def compute_technicals(df_in: pd.DataFrame, official_quote: dict[str, Any]) -> d
         "has_ma60": ma60 is not None,
         "ma60_gap_pct": round(ma60_gap, 2),
         "rsi14": round(rsi14, 1),
+        "rsi_desc": rsi_desc,
         "k9": round(k9, 1),
         "d9": round(d9, 1),
+        "kd_desc": kd_desc,
         "macd_hist": round(macd_hist, 2),
+        "macd_desc": macd_desc,
         "atr14": round(atr14, 2),
+        "atr_pct": round(atr14 / price * 100, 1) if price else 0.0,
         "vol_ratio": round(vol_ratio, 2),
+        "vol_desc": vol_desc,
         "support": round(support, 2),
         "resist": round(resist, 2),
         "as_of": str(latest["date_str"]),
@@ -397,7 +509,6 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
     start_2y = (today - dt.timedelta(days=760)).strftime("%Y-%m-%d")
     start_3m = (today - dt.timedelta(days=90)).strftime("%Y-%m-%d")
 
-    # 1. 先抓官方即時報價與 FinMind 基本資料（確保中文股名、市場別、今日即時價正確）
     official_quote = fetch_tw_official_quote(ticker)
     fm_meta = fetch_finmind_stock_meta(ticker, finmind_token)
     market_label, hist_df, info = fetch_price_history(ticker, official_quote)
@@ -424,7 +535,7 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
     if not official_quote.get("market") and fm_meta.get("market"):
         market_label = fm_meta["market"]
 
-    # 2. Fundamentals & Valuation
+    # Fundamentals & Valuation (FinMind 全面備援 Yahoo `.info`)
     rev_df = finmind_get("TaiwanStockMonthRevenue", ticker, start_2y, finmind_token)
     per_df = finmind_get("TaiwanStockPER", ticker, start_1y, finmind_token)
 
@@ -448,21 +559,37 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
             latest_rev_yoy = monthly_revenue[-1]["yoy"]
 
     pe_val = info.get("trailingPE") or info.get("forwardPE")
+    pbr_val = info.get("priceToBook")
+    div_yield_pct = round(info["dividendYield"] * 100, 2) if info.get("dividendYield") is not None else None
     pe_history = []
-    if not per_df.empty and "PER" in per_df.columns:
+    if not per_df.empty:
         per_df = per_df.sort_values("date")
-        if pe_val is None and pd.notna(per_df.iloc[-1]["PER"]) and float(per_df.iloc[-1]["PER"]) > 0:
-            pe_val = float(per_df.iloc[-1]["PER"])
-        for _, r in per_df.tail(180).iterrows():
-            if pd.notna(r["PER"]) and not math.isnan(float(r["PER"])):
-                pe_history.append({"date": str(r["date"]), "pe": round(float(r["PER"]), 2)})
+        last_per = per_df.iloc[-1]
+        if pe_val is None and "PER" in per_df.columns and _safe_float(last_per.get("PER")) and _safe_float(last_per.get("PER")) > 0:  # type: ignore[operator]
+            pe_val = _safe_float(last_per.get("PER"))
+        if pbr_val is None and "PBR" in per_df.columns and _safe_float(last_per.get("PBR")):
+            pbr_val = _safe_float(last_per.get("PBR"))
+        if div_yield_pct is None and "dividend_yield" in per_df.columns and _safe_float(last_per.get("dividend_yield")) is not None:
+            div_yield_pct = round(float(last_per.get("dividend_yield")), 2)
+        if "PER" in per_df.columns:
+            for _, r in per_df.tail(180).iterrows():
+                pv = _safe_float(r.get("PER"))
+                if pv is not None and pv > 0:
+                    pe_history.append({"date": str(r["date"]), "pe": round(pv, 2)})
 
-    gross_m = info.get("grossMargins")
-    op_m = info.get("operatingMargins")
-    net_m = info.get("profitMargins")
-    roe = info.get("returnOnEquity")
-    div_yield = info.get("dividendYield")
+    gross_m = round(info["grossMargins"] * 100, 1) if info.get("grossMargins") is not None else None
+    op_m = round(info["operatingMargins"] * 100, 1) if info.get("operatingMargins") is not None else None
+    net_m = round(info["profitMargins"] * 100, 1) if info.get("profitMargins") is not None else None
+    roe = round(info["returnOnEquity"] * 100, 1) if info.get("returnOnEquity") is not None else None
     mcap = info.get("marketCap")
+
+    # 若 Yahoo `.info` 缺毛利率／營益率／淨利率／ROE，立即改用 FinMind 官方財報計算補齊
+    if gross_m is None or op_m is None or net_m is None or roe is None:
+        fm_ratios = fetch_finmind_ratios(ticker, finmind_token)
+        gross_m = gross_m if gross_m is not None else fm_ratios["gross_m"]
+        op_m = op_m if op_m is not None else fm_ratios["op_m"]
+        net_m = net_m if net_m is not None else fm_ratios["net_m"]
+        roe = roe if roe is not None else fm_ratios["roe"]
 
     f_score = 55
     if latest_rev_yoy is not None:
@@ -473,14 +600,14 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
         elif latest_rev_yoy < -10:
             f_score -= 15
     if gross_m is not None:
-        if gross_m >= 0.40:
+        if gross_m >= 40:
             f_score += 10
-        elif gross_m >= 0.25:
+        elif gross_m >= 25:
             f_score += 5
     if roe is not None:
-        if roe >= 0.15:
+        if roe >= 15:
             f_score += 10
-        elif roe < 0.05:
+        elif roe < 5:
             f_score -= 8
     if pe_val is not None:
         if 8 <= pe_val <= 22:
@@ -489,7 +616,7 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
             f_score -= 10
     f_score = int(max(15, min(96, round(f_score))))
 
-    # 3. Chips
+    # Chips
     inst_df = finmind_get("TaiwanStockInstitutionalInvestorsBuySell", ticker, start_3m, finmind_token)
     margin_df = finmind_get("TaiwanStockMarginPurchaseShortSale", ticker, start_3m, finmind_token)
 
@@ -521,7 +648,7 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
     c_score += 15 if trust_5d > 0 else (-10 if trust_5d < 0 else 0)
     c_score = int(max(15, min(95, round(c_score))))
 
-    # 4. News (Taiwan + Global)
+    # News
     tw_news = fetch_google_news_rss(f"{ticker} {zh_name} 股價 營收", "taiwan", limit=8)
     gl_news = fetch_google_news_rss(f"{en_query} stock OR earnings OR AI OR Taiwan", "global", limit=8)
     all_news = gl_news + tw_news
@@ -554,7 +681,7 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
         else:
             bear_pts.append(f"最新單月營收年增率為 {latest_rev_yoy:.1f}%，成長動能趨緩。")
     if gross_m is not None:
-        (bull_pts if gross_m >= 0.25 else bear_pts).append(f"毛利率 {gross_m * 100:.1f}%、營益率 {(op_m or 0) * 100:.1f}%。")
+        (bull_pts if gross_m >= 25 else bear_pts).append(f"毛利率 {gross_m:.1f}%、營益率 {op_m if op_m is not None else 'N/A'}%、ROE {roe if roe is not None else 'N/A'}%。")
     if tech["has_ma60"]:
         if tech["ma60_gap_pct"] >= 0:
             bull_pts.append(f"股價位於季線之上（季線乖離 {tech['ma60_gap_pct']:+.2f}%），中期趨勢偏多。")
@@ -589,6 +716,7 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
             "volume_lots": tech["volume_lots"],
             "market_cap_b": round(mcap / 1e8, 1) if mcap else None,
             "pe": round(float(pe_val), 2) if pe_val else None,
+            "pbr": round(float(pbr_val), 2) if pbr_val else None,
             "ma60": tech["ma60"],
             "has_ma60": tech["has_ma60"],
             "ma60_gap_pct": tech["ma60_gap_pct"],
@@ -602,7 +730,7 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
             "news": n_score,
         },
         "pillar_summaries": {
-            "fundamental": f"月營收 YoY {f'{latest_rev_yoy:+.1f}%' if latest_rev_yoy is not None else 'N/A'}｜毛利率 {f'{gross_m*100:.1f}%' if gross_m else 'N/A'}｜PE {f'{pe_val:.1f}x' if pe_val else 'N/A'}",
+            "fundamental": f"月營收 YoY {f'{latest_rev_yoy:+.1f}%' if latest_rev_yoy is not None else 'N/A'}｜毛利率 {f'{gross_m}%' if gross_m is not None else 'N/A'}｜PE {f'{pe_val:.1f}x' if pe_val else 'N/A'}",
             "technical": f"季線乖離 {tech['ma60_gap_pct']:+.2f}%｜RSI {tech['rsi14']}｜KD ({tech['k9']}/{tech['d9']})",
             "chips": f"近5日外資 {foreign_5d:+,} 張｜投信 {trust_5d:+,} 張｜自營 {dealer_5d:+,} 張",
             "news": f"國外 {len(gl_news)} 則・台灣 {len(tw_news)} 則｜偏多 {bull_n} / 偏空 {bear_n}",
@@ -642,8 +770,8 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
                 "tone": lt,
                 "summary": f"長線綜合評分 {long_sc}/100。以毛利率、ROE、營收成長與目前本益比（{f'{pe_val:.2f}x' if pe_val else 'N/A'}）為核心配置評估。",
                 "bullets": [
-                    f"獲利品質：毛利率 {f'{gross_m*100:.1f}%' if gross_m else 'N/A'}、ROE {f'{roe*100:.1f}%' if roe else 'N/A'}。",
-                    f"估值與息收：PE {f'{pe_val:.2f}x' if pe_val else 'N/A'}、殖利率 {f'{div_yield*100:.2f}%' if div_yield else 'N/A'}。",
+                    f"獲利品質：毛利率 {f'{gross_m}%' if gross_m is not None else 'N/A'}、ROE {f'{roe}%' if roe is not None else 'N/A'}。",
+                    f"估值與息收：PE {f'{pe_val:.2f}x' if pe_val else 'N/A'}、殖利率 {f'{div_yield_pct}%' if div_yield_pct is not None else 'N/A'}。",
                     "長線紀律：每季財報確認毛利率與產業護城河是否維持原投資假設。",
                 ],
             },
@@ -653,11 +781,12 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
         "fundamentals": {
             "latest_rev_b": latest_rev_b,
             "latest_rev_yoy": latest_rev_yoy,
-            "gross_m": round(gross_m * 100, 1) if gross_m is not None else None,
-            "op_m": round(op_m * 100, 1) if op_m is not None else None,
-            "net_m": round(net_m * 100, 1) if net_m is not None else None,
-            "roe": round(roe * 100, 1) if roe is not None else None,
-            "div_yield": round(div_yield * 100, 2) if div_yield is not None else None,
+            "gross_m": gross_m,
+            "op_m": op_m,
+            "net_m": net_m,
+            "roe": roe,
+            "div_yield": div_yield_pct,
+            "pbr": round(float(pbr_val), 2) if pbr_val else None,
             "monthly_revenue": monthly_revenue,
             "pe_history": pe_history,
         },

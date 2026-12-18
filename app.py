@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股個股全方位分析雲端網頁 App (Streamlit v3 — 支援 iPhone / iPad / 電腦)
-新增：
-- 短線 / 波段 / 長線三週期並排比較與白話差異說明
-- 獨立「📝 完整分析報告」分頁（直接閱讀與一鍵複製，不需下載檔案）
+台股個股全方位分析雲端網頁 App (Streamlit v4 — 支援 iPhone / iPad / 電腦)
+升級：
+- 支援輸入「中文股名」或「數字股號」（模糊匹配自動列候選按鈕）
+- 技術指標下方直接顯示白話狀態判讀 + 內建「📖 技術指標白話小百科」
+- 基本面串接 FinMind 官方財報與殖利率備援，解決毛利率／ROE／殖利率顯示 N/A
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
-from analyzer_core import analyze_stock
+from analyzer_core import analyze_stock, fetch_all_tw_stocks, resolve_stock_query
 
 st.set_page_config(
     page_title="台股個股全方位分析｜基本・技術・籌碼・國內外消息",
@@ -83,6 +84,11 @@ HORIZON_EXPLAIN = {
 }
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def cached_catalog(token: str) -> list[dict[str, str]]:
+    return fetch_all_tw_stocks(token)
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def cached_analyze(ticker: str, token: str) -> dict:
     return analyze_stock(ticker, token)
@@ -124,8 +130,8 @@ def build_full_markdown_report(data: dict) -> str:
         f"  - {hs['long']['summary']}",
         "",
         "## 二、四大面向逐項診斷",
-        f"1. **基本面（{s['fundamental']}/100）**：最新月營收 {rev_str}；毛利率 {f['gross_m'] if f['gross_m'] is not None else 'N/A'}%、營益率 {f['op_m'] if f['op_m'] is not None else 'N/A'}%、ROE {f['roe'] if f['roe'] is not None else 'N/A'}%；目前本益比 {f['pe'] if 'pe' in f else (m['pe'] or 'N/A')}x、殖利率 {f['div_yield'] if f['div_yield'] is not None else 'N/A'}%。",
-        f"2. **技術面（{s['technical']}/100）**：RSI(14) = {t['rsi14']}、KD(9,3,3) = ({t['k9']}/{t['d9']})、MACD 柱狀體 {t['macd_hist']:+.2f}、ATR(14) = {t['atr14']} 元、成交量為 20 日均量 {t['vol_ratio']} 倍。",
+        f"1. **基本面（{s['fundamental']}/100）**：最新月營收 {rev_str}；毛利率 {f['gross_m'] if f['gross_m'] is not None else 'N/A'}%、營益率 {f['op_m'] if f['op_m'] is not None else 'N/A'}%、淨利率 {f['net_m'] if f['net_m'] is not None else 'N/A'}%、ROE {f['roe'] if f['roe'] is not None else 'N/A'}%；本益比 {m['pe'] or 'N/A'}x、殖利率 {f['div_yield'] if f['div_yield'] is not None else 'N/A'}%。",
+        f"2. **技術面（{s['technical']}/100）**：RSI(14) = {t['rsi14']}（{t['rsi_desc']}）、KD(9,3,3) = ({t['k9']}/{t['d9']}，{t['kd_desc']}）、MACD 柱狀體 {t['macd_hist']:+.2f}（{t['macd_desc']}）、ATR(14) = {t['atr14']} 元、量比 {t['vol_ratio']}x（{t['vol_desc']}）。",
         f"3. **籌碼面（{s['chips']}/100）**：近 5 日外資 {c['foreign_5d']:+,} 張、投信 {c['trust_5d']:+,} 張、自營商 {c['dealer_5d']:+,} 張；融資餘額 {margin_str}、融券餘額 {short_str}。",
         f"4. **國內外消息面（{s['news']}/100）**：{data['pillar_summaries']['news']}。",
         "",
@@ -140,15 +146,27 @@ def build_full_markdown_report(data: dict) -> str:
 
 st.title("📈 台股個股全方位分析")
 
+with st.sidebar:
+    st.subheader("⚙️ 進階設定")
+    user_token = st.text_input("FinMind API Token（選填）", value=get_default_token(), type="password")
+    if st.button("清除快取並重新抓取", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+    st.caption("資料來源：證交所／櫃買官方即時行情、Yahoo Finance、FinMind Open API、Google News 台灣與外媒 RSS。僅供研究參考，非投資建議。")
+
+catalog = cached_catalog(user_token)
+
 if "ticker" not in st.session_state:
     st.session_state["ticker"] = "2330"
+if "search_candidates" not in st.session_state:
+    st.session_state["search_candidates"] = []
 
 c_in, c_btn, c_hor = st.columns([2, 1, 2])
 with c_in:
-    ticker_input = st.text_input(
-        "輸入台股代號（上市／上櫃皆可）",
+    query_input = st.text_input(
+        "輸入台股代號或中文股名",
         value=st.session_state["ticker"],
-        placeholder="例如 2330、2454、2317、7861",
+        placeholder="輸入股號或中文名（如 2330、台積電、貝爾威勒、聯發科）",
         label_visibility="collapsed",
     ).strip()
 with c_btn:
@@ -162,23 +180,35 @@ with c_hor:
         label_visibility="collapsed",
     )
 
+if run_btn and query_input:
+    resolved_id, candidates = resolve_stock_query(query_input, catalog)
+    if resolved_id:
+        st.session_state["ticker"] = resolved_id
+        st.session_state["search_candidates"] = []
+        st.rerun()
+    elif candidates:
+        st.session_state["search_candidates"] = candidates
+    else:
+        st.warning(f"找不到符合「{query_input}」的台股，請試試完整中文簡稱或 4 碼股號。")
+
+# 若中文模糊搜尋有多筆候選，列出快速按鈕讓使用者一點切換
+if st.session_state["search_candidates"]:
+    st.info("找到多檔符合的個股，請點選要分析的標的：")
+    cand_list = st.session_state["search_candidates"]
+    cand_cols = st.columns(min(4, len(cand_list)))
+    for idx, item in enumerate(cand_list[:8]):
+        if cand_cols[idx % len(cand_cols)].button(f"{item['id']} {item['name']}", key=f"cand_{item['id']}", use_container_width=True):
+            st.session_state["ticker"] = item["id"]
+            st.session_state["search_candidates"] = []
+            st.rerun()
+
 preset_cols = st.columns(5)
 presets = [("2330", "2330 台積電"), ("2454", "2454 聯發科"), ("2317", "2317 鴻海"), ("2308", "2308 台達電"), ("0050", "0050 台灣50")]
 for col, (code, label) in zip(preset_cols, presets):
     if col.button(label, use_container_width=True):
         st.session_state["ticker"] = code
+        st.session_state["search_candidates"] = []
         st.rerun()
-
-if run_btn and ticker_input:
-    st.session_state["ticker"] = ticker_input
-
-with st.sidebar:
-    st.subheader("⚙️ 進階設定")
-    user_token = st.text_input("FinMind API Token（選填）", value=get_default_token(), type="password")
-    if st.button("清除快取並重新抓取", use_container_width=True):
-        st.cache_data.clear()
-        st.rerun()
-    st.caption("資料來源：證交所／櫃買官方即時行情、Yahoo Finance、FinMind Open API、Google News 台灣與外媒 RSS。僅供研究參考，非投資建議。")
 
 horizon_map = {"短線 (1–10日)": "short", "波段 (1–3月)": "swing", "長線 (6月+)": "long"}
 horizon_key = horizon_map[horizon_label]
@@ -205,7 +235,7 @@ st.caption(f"{m['market']}｜資料基準日：{m['as_of']}（{m.get('price_sour
 hm1, hm2, hm3, hm4 = st.columns(4)
 hm1.metric("最新成交／收盤價", f"{m['price']:,.2f}", f"{m['chg']:+.2f} ({m['chg_pct']:+.2f}%)", delta_color="inverse")
 hm2.metric("季線 (60MA) 乖離", f"{m['ma60_gap_pct']:+.2f}%" if m.get("has_ma60", True) else "N/A", f"季線 {m['ma60']:,.2f}" if m.get("has_ma60", True) else "未滿60日", delta_color="off")
-hm3.metric("本益比 (PE)", f"{m['pe']:.2f}x" if m["pe"] else "N/A", f"市值 {m['market_cap_b']/1000:.2f} 兆" if m["market_cap_b"] else "")
+hm3.metric("本益比 (PE)", f"{m['pe']:.2f}x" if m["pe"] else "N/A", f"PBR {m['pbr']}x" if m.get("pbr") else (f"市值 {m['market_cap_b']/1000:.2f} 兆" if m["market_cap_b"] else ""), delta_color="off")
 hm4.metric(f"{h['label']} 評分", f"{h['score']} / 100", h["rating"].split("｜")[0], delta_color="off")
 
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
@@ -272,7 +302,6 @@ with tab1:
         for b in h["bullets"]:
             st.markdown(f"- {b}")
         st.info(f"關鍵價位參考｜支撐：**{m['support']:,.2f}** ｜ 季線：**{m['ma60']:,.2f}** ｜ 壓力：**{m['resist']:,.2f}**")
-        st.caption("💡 想看整合四大面向與三個週期的完整長文報告？直接點上方第 2 個分頁「📝 完整分析報告」。")
 
     with vc2:
         radar = go.Figure(
@@ -314,9 +343,9 @@ with tab3:
     f = data["fundamentals"]
     fk1, fk2, fk3, fk4 = st.columns(4)
     fk1.metric("最新月營收", f"{f['latest_rev_b']:,.2f} 億" if f["latest_rev_b"] else "N/A", f"YoY {f['latest_rev_yoy']:+.1f}%" if f["latest_rev_yoy"] is not None else "", delta_color="inverse")
-    fk2.metric("毛利率 / 營益率", f"{f['gross_m']}%" if f["gross_m"] is not None else "N/A", f"營益 {f['op_m']}%" if f["op_m"] is not None else "", delta_color="off")
-    fk3.metric("淨利率 / ROE", f"{f['net_m']}%" if f["net_m"] is not None else "N/A", f"ROE {f['roe']}%" if f["roe"] is not None else "", delta_color="off")
-    fk4.metric("現金殖利率", f"{f['div_yield']}%" if f["div_yield"] is not None else "N/A", f"PE {m['pe']}x" if m["pe"] else "", delta_color="off")
+    fk2.metric("毛利率", f"{f['gross_m']}%" if f["gross_m"] is not None else "N/A", f"營益率 {f['op_m']}%" if f["op_m"] is not None else "", delta_color="off")
+    fk3.metric("稅後淨利率", f"{f['net_m']}%" if f["net_m"] is not None else "N/A", f"年化 ROE {f['roe']}%" if f["roe"] is not None else "", delta_color="off")
+    fk4.metric("現金殖利率", f"{f['div_yield']}%" if f["div_yield"] is not None else "N/A", f"PE {m['pe']}x / PB {f['pbr'] or 'N/A'}x" if m["pe"] else "", delta_color="off")
 
     fc1, fc2 = st.columns(2)
     with fc1:
@@ -341,7 +370,7 @@ with tab3:
         else:
             st.info("暫無歷史 PE 序列資料。")
 
-# ==================== TAB 4: TECHNICALS ====================
+# ==================== TAB 4: TECHNICALS + PLAIN-CHINESE GUIDE ====================
 with tab4:
     t = data["technicals"]
     rng = st.radio("顯示區間", ["近 3 個月", "近 6 個月", "近 1 年", "近 2 年"], index=1, horizontal=True)
@@ -364,13 +393,25 @@ with tab4:
     st.plotly_chart(fig_k, use_container_width=True)
 
     tk1, tk2, tk3, tk4 = st.columns(4)
-    tk1.metric("RSI (14)", f"{t['rsi14']}")
-    tk2.metric("KD (9,3,3)", f"K {t['k9']} / D {t['d9']}")
-    tk3.metric("MACD 柱狀體", f"{t['macd_hist']:+.2f}")
-    tk4.metric("ATR(14) / 量比", f"{t['atr14']} / {t['vol_ratio']}x")
+    tk1.metric("RSI (14) 強弱指標", f"{t['rsi14']}", t["rsi_desc"], delta_color="off")
+    tk2.metric("KD (9,3,3) 隨機指標", f"K {t['k9']} / D {t['d9']}", t["kd_desc"], delta_color="off")
+    tk3.metric("MACD 柱狀體", f"{t['macd_hist']:+.2f}", t["macd_desc"], delta_color="off")
+    tk4.metric("ATR(14) / 量比", f"{t['atr14']} 元 / {t['vol_ratio']}x", f"日均震幅 {t['atr_pct']}%・{t['vol_desc']}", delta_color="off")
 
     for note in t["notes"]:
         st.markdown(f"- {note}")
+
+    with st.expander("📖 技術指標白話小百科（看不懂數字點這裡）"):
+        st.markdown(
+            """
+            - **MA20（月線）／ MA60（季線）與乖離率**：過去 20 天／60 天的平均成本。股價在季線上代表中期偏多；**季線乖離**代表目前股價離季線多遠（正太多易拉回、負太多代表跌深或空頭趨勢）。
+            - **RSI (14) 相對強弱指標（0～100）**：衡量買盤力道。**50 以上偏多、70 以上短線過熱（留意追高風險）、30 以下超賣（留意跌深反彈）**。
+            - **KD (9,3,3) 隨機指標（0～100）**：短線轉折指標。**K 線 > D 線（黃金交叉）偏多、K 線 < D 線（死亡交叉）偏弱**；80 以上為高檔過熱區、20 以下為低檔超賣區。
+            - **MACD 柱狀體**：波段動能方向。**正值（>0）代表多頭趨勢延續、負值（<0）代表空頭修正**；由負翻正通常是波段轉強訊號。
+            - **ATR (14) 平均真實波幅**：代表這檔股票「平均一天會上下震盪幾元」。可拿來設停損（例如設 `1.5～2 倍 ATR`，避免被正常震盪洗出場）。
+            - **量比**：今日成交量 ÷ 過去 20 日均量。**> 1.5x 代表明顯放量**（突破配放量較可靠），**< 0.7x 代表量縮觀望**。
+            """
+        )
 
 # ==================== TAB 5: CHIPS ====================
 with tab5:
