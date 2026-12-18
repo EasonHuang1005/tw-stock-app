@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股個股全方位分析雲端網頁 App (Streamlit v2 — 支援 iPhone / iPad / 電腦)
+台股個股全方位分析雲端網頁 App (Streamlit v3 — 支援 iPhone / iPad / 電腦)
+新增：
+- 短線 / 波段 / 長線三週期並排比較與白話差異說明
+- 獨立「📝 完整分析報告」分頁（直接閱讀與一鍵複製，不需下載檔案）
 """
 
 from __future__ import annotations
@@ -31,10 +34,27 @@ st.markdown(
         border-radius: 14px;
         padding: 14px 16px;
         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+        color: #0f172a;
     }
-    .badge-up { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
-    .badge-down { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
-    .badge-flat { background: #f8fafc; color: #475569; border: 1px solid #cbd5e1; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
+    .horizon-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        padding: 14px 16px;
+        height: 100%;
+        color: #0f172a;
+    }
+    .horizon-card-active {
+        background: #f8fafc;
+        border: 2px solid #1e3a8a;
+        border-radius: 14px;
+        padding: 14px 16px;
+        height: 100%;
+        color: #0f172a;
+    }
+    .badge-up { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 0.82rem; display: inline-block; }
+    .badge-down { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 0.82rem; display: inline-block; }
+    .badge-flat { background: #f8fafc; color: #475569; border: 1px solid #cbd5e1; padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 0.82rem; display: inline-block; }
     .news-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
@@ -46,6 +66,21 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+HORIZON_EXPLAIN = {
+    "short": {
+        "focus": "看「短線動能＋法人急攻」",
+        "desc": "以技術面 (45%) 與近 5 日籌碼 (40%) 為主，抓 1～2 週內的轉折、反彈或突破，重紀律停損。",
+    },
+    "swing": {
+        "focus": "看「季線趨勢＋營收與籌碼共振」",
+        "desc": "籌碼 (30%)、技術 (30%)、基本面 (25%) 均衡評估，抓 1～3 個月的主升段波段行情。",
+    },
+    "long": {
+        "focus": "看「獲利體質＋估值安全邊際」",
+        "desc": "以基本面與獲利品質 (65%) 為主，忽略短期雜訊，評估半年以上分批存股或長抱價值。",
+    },
+}
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -60,21 +95,45 @@ def get_default_token() -> str:
         return ""
 
 
-def build_markdown_report(data: dict, horizon_key: str) -> str:
+def build_full_markdown_report(data: dict) -> str:
     m = data["meta"]
     s = data["scores"]
-    h = data["horizons"][horizon_key]
+    f = data["fundamentals"]
+    t = data["technicals"]
+    c = data["chips"]
+    hs = data["horizons"]
+
+    title_name = f"{m['ticker']} {m['name']}" if m["name"] != m["ticker"] else m["ticker"]
+    ma60_str = f"{m['ma60']:,.2f}（乖離 {m['ma60_gap_pct']:+.2f}%）" if m.get("has_ma60", True) else "尚無完整60日季線"
+    rev_str = f"{f['latest_rev_b']:,.2f} 億元（YoY {f['latest_rev_yoy']:+.1f}%）" if f["latest_rev_b"] else "暫無月營收資料"
+    margin_str = f"{c['margin_bal']:,} 張" if c["margin_bal"] is not None else "N/A"
+    short_str = f"{c['short_bal']:,} 張" if c["short_bal"] is not None else "N/A"
+
     lines = [
-        f"# {m['ticker']} {m['name']} 全方位分析結論 ({m['as_of']})",
-        f"- 最新價：{m['price']:,.2f} 元（{m['chg']:+.2f} / {m['chg_pct']:+.2f}%）｜本益比：{m['pe'] or 'N/A'}x｜季線乖離：{m['ma60_gap_pct']:+.2f}%",
-        f"- 四大面向評分：基本面 {s['fundamental']} / 技術面 {s['technical']} / 籌碼面 {s['chips']} / 消息面 {s['news']}",
-        f"\n## {h['label']} 結論：{h['rating']}（{h['score']}/100）",
-        h["summary"],
-        "\n### 核心偏多依據",
+        f"# {title_name} 全方位個股分析報告",
+        f"- **資料基準日**：{m['as_of']}（{m.get('price_source', '即時行情')}）｜**市場別**：{m['market']}",
+        f"- **最新價**：{m['price']:,.2f} 元（日漲跌 {m['chg']:+.2f} / {m['chg_pct']:+.2f}%）｜**成交量**：{m['volume_lots']:,} 張",
+        f"- **關鍵價位**：近60日支撐 `{m['support']:,.2f}` ｜ 季線 `{ma60_str}` ｜ 近60日壓力 `{m['resist']:,.2f}`",
+        "",
+        "## 一、短線・波段・長線三週期結論對照",
+        f"- **短線（1–10日｜重技術與近5日籌碼）**：**{hs['short']['score']}/100 — {hs['short']['rating']}**",
+        f"  - {hs['short']['summary']}",
+        f"- **波段（1–3月｜重季線趨勢與營收籌碼共振）**：**{hs['swing']['score']}/100 — {hs['swing']['rating']}**",
+        f"  - {hs['swing']['summary']}",
+        f"- **長線（6月+｜重毛利、ROE與本益比位階）**：**{hs['long']['score']}/100 — {hs['long']['rating']}**",
+        f"  - {hs['long']['summary']}",
+        "",
+        "## 二、四大面向逐項診斷",
+        f"1. **基本面（{s['fundamental']}/100）**：最新月營收 {rev_str}；毛利率 {f['gross_m'] if f['gross_m'] is not None else 'N/A'}%、營益率 {f['op_m'] if f['op_m'] is not None else 'N/A'}%、ROE {f['roe'] if f['roe'] is not None else 'N/A'}%；目前本益比 {f['pe'] if 'pe' in f else (m['pe'] or 'N/A')}x、殖利率 {f['div_yield'] if f['div_yield'] is not None else 'N/A'}%。",
+        f"2. **技術面（{s['technical']}/100）**：RSI(14) = {t['rsi14']}、KD(9,3,3) = ({t['k9']}/{t['d9']})、MACD 柱狀體 {t['macd_hist']:+.2f}、ATR(14) = {t['atr14']} 元、成交量為 20 日均量 {t['vol_ratio']} 倍。",
+        f"3. **籌碼面（{s['chips']}/100）**：近 5 日外資 {c['foreign_5d']:+,} 張、投信 {c['trust_5d']:+,} 張、自營商 {c['dealer_5d']:+,} 張；融資餘額 {margin_str}、融券餘額 {short_str}。",
+        f"4. **國內外消息面（{s['news']}/100）**：{data['pillar_summaries']['news']}。",
+        "",
+        "## 三、核心偏多依據（→ 為什麼看多）",
         *[f"- {p}" for p in data["bull_points"]],
-        "\n### 核心風險與警示",
+        "",
+        "## 四、核心風險與偏空警示（→ 為什麼需警戒）",
         *[f"- {p}" for p in data["bear_points"]],
-        f"\n### 關鍵價位\n- 支撐：{m['support']:,.2f}｜季線：{m['ma60']:,.2f}｜壓力：{m['resist']:,.2f}",
     ]
     return "\n".join(lines)
 
@@ -96,7 +155,7 @@ with c_btn:
     run_btn = st.button("🔍 立即分析", type="primary", use_container_width=True)
 with c_hor:
     horizon_label = st.radio(
-        "操作週期",
+        "目前焦點週期",
         ["短線 (1–10日)", "波段 (1–3月)", "長線 (6月+)"],
         index=1,
         horizontal=True,
@@ -136,7 +195,6 @@ m = data["meta"]
 s = data["scores"]
 h = data["horizons"][horizon_key]
 
-# 乾淨顯示標題（不重複印出代號）
 title_parts = [m["ticker"]]
 if m["name"] and m["name"] != m["ticker"]:
     title_parts.append(m["name"])
@@ -150,14 +208,16 @@ hm2.metric("季線 (60MA) 乖離", f"{m['ma60_gap_pct']:+.2f}%" if m.get("has_ma
 hm3.metric("本益比 (PE)", f"{m['pe']:.2f}x" if m["pe"] else "N/A", f"市值 {m['market_cap_b']/1000:.2f} 兆" if m["market_cap_b"] else "")
 hm4.metric(f"{h['label']} 評分", f"{h['score']} / 100", h["rating"].split("｜")[0], delta_color="off")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🎯 綜合結論",
+    "📝 完整分析報告",
     "📊 基本面與估值",
     "📈 技術面趨勢",
     "🏦 籌碼與法人",
     "🌍 國內外消息",
 ])
 
+# ==================== TAB 1: SUMMARY & 3-HORIZON COMPARISON ====================
 with tab1:
     p_cols = st.columns(4)
     pillars = [
@@ -180,22 +240,39 @@ with tab1:
         )
 
     st.write("")
+    st.markdown("#### ⏱️ 短線・波段・長線差在哪？（三週期並排比較）")
+    hc_cols = st.columns(3)
+    for col, key in zip(hc_cols, ["short", "swing", "long"]):
+        hd = data["horizons"][key]
+        ex = HORIZON_EXPLAIN[key]
+        card_cls = "horizon-card-active" if key == horizon_key else "horizon-card"
+        badge_cls = "badge-up" if hd["tone"] == "up" else ("badge-down" if hd["tone"] == "down" else "badge-flat")
+        active_tag = " ⭐ 目前焦點" if key == horizon_key else ""
+        col.markdown(
+            f"""
+            <div class="{card_cls}">
+              <div style="font-size:0.95rem;font-weight:800;color:#0f172a;">{hd['label']}{active_tag}</div>
+              <div style="font-size:0.8rem;font-weight:700;color:#1e3a8a;margin-top:2px;">{ex['focus']}</div>
+              <div style="font-size:0.75rem;color:#64748b;margin:4px 0 8px 0;line-height:1.4;">{ex['desc']}</div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+                <span style="font-size:1.45rem;font-weight:800;color:#0f172a;">{hd['score']}</span>
+                <span class="{badge_cls}">{hd['rating']}</span>
+              </div>
+              <div style="font-size:0.75rem;color:#475569;">權重：{hd['weights']}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.write("")
     vc1, vc2 = st.columns([3, 2])
     with vc1:
-        badge_cls = "badge-up" if h["tone"] == "up" else ("badge-down" if h["tone"] == "down" else "badge-flat")
-        st.markdown(f"#### {h['label']} 綜合評級：<span class='{badge_cls}'>{h['rating']}</span>", unsafe_allow_html=True)
-        st.caption(f"權重配置：{h['weights']}")
+        st.markdown(f"#### 目前焦點：{h['label']} 操作重點")
         st.write(h["summary"])
-        st.markdown("**操作觀察重點**")
         for b in h["bullets"]:
             st.markdown(f"- {b}")
         st.info(f"關鍵價位參考｜支撐：**{m['support']:,.2f}** ｜ 季線：**{m['ma60']:,.2f}** ｜ 壓力：**{m['resist']:,.2f}**")
-        st.download_button(
-            "📥 下載完整分析結論 (.md)",
-            data=build_markdown_report(data, horizon_key),
-            file_name=f"{m['ticker']}_{m['as_of']}_analysis.md",
-            mime="text/markdown",
-        )
+        st.caption("💡 想看整合四大面向與三個週期的完整長文報告？直接點上方第 2 個分頁「📝 完整分析報告」。")
 
     with vc2:
         radar = go.Figure(
@@ -210,7 +287,7 @@ with tab1:
         radar.update_layout(
             polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
             showlegend=False,
-            height=300,
+            height=290,
             margin=dict(l=30, r=30, t=20, b=20),
         )
         st.plotly_chart(radar, use_container_width=True)
@@ -225,7 +302,15 @@ with tab1:
         for pt in data["bear_points"]:
             st.warning(pt)
 
+# ==================== TAB 2: DEDICATED FULL REPORT PAGE ====================
 with tab2:
+    full_md = build_full_markdown_report(data)
+    st.markdown(full_md)
+    with st.expander("📋 點此展開純文字版（右上角可一鍵複製貼到 LINE／備忘錄）"):
+        st.code(full_md, language="markdown")
+
+# ==================== TAB 3: FUNDAMENTALS ====================
+with tab3:
     f = data["fundamentals"]
     fk1, fk2, fk3, fk4 = st.columns(4)
     fk1.metric("最新月營收", f"{f['latest_rev_b']:,.2f} 億" if f["latest_rev_b"] else "N/A", f"YoY {f['latest_rev_yoy']:+.1f}%" if f["latest_rev_yoy"] is not None else "", delta_color="inverse")
@@ -256,7 +341,8 @@ with tab2:
         else:
             st.info("暫無歷史 PE 序列資料。")
 
-with tab3:
+# ==================== TAB 4: TECHNICALS ====================
+with tab4:
     t = data["technicals"]
     rng = st.radio("顯示區間", ["近 3 個月", "近 6 個月", "近 1 年", "近 2 年"], index=1, horizontal=True)
     bars_map = {"近 3 個月": 65, "近 6 個月": 130, "近 1 年": 250, "近 2 年": 500}
@@ -286,7 +372,8 @@ with tab3:
     for note in t["notes"]:
         st.markdown(f"- {note}")
 
-with tab4:
+# ==================== TAB 5: CHIPS ====================
+with tab5:
     c = data["chips"]
     ck1, ck2, ck3, ck4 = st.columns(4)
     ck1.metric("近 5 日外資", f"{c['foreign_5d']:+,} 張")
@@ -320,7 +407,8 @@ with tab4:
     for idx, (label, url) in enumerate(ext_links):
         lcols[idx % 3].link_button(f"{label} ↗", url, use_container_width=True)
 
-with tab5:
+# ==================== TAB 6: NEWS & FORUMS ====================
+with tab6:
     nf1, nf2 = st.columns([2, 2])
     with nf1:
         news_filter = st.radio("篩選來源與情緒", ["全部", "🌍 國外新聞", "🇹🇼 台灣新聞", "偏多", "偏空"], horizontal=True)
