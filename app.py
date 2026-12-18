@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股個股全方位分析雲端網頁 App (Streamlit — 支援 iPhone / iPad / 電腦)
+台股個股全方位分析雲端網頁 App (Streamlit v2 — 支援 iPhone / iPad / 電腦)
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Mobile-friendly custom CSS (台股紅漲綠跌慣例)
 st.markdown(
     """
     <style>
@@ -49,7 +48,7 @@ st.markdown(
 )
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def cached_analyze(ticker: str, token: str) -> dict:
     return analyze_stock(ticker, token)
 
@@ -67,7 +66,7 @@ def build_markdown_report(data: dict, horizon_key: str) -> str:
     h = data["horizons"][horizon_key]
     lines = [
         f"# {m['ticker']} {m['name']} 全方位分析結論 ({m['as_of']})",
-        f"- 收盤價：{m['price']:,.2f} 元（{m['chg']:+.2f} / {m['chg_pct']:+.2f}%）｜本益比：{m['pe'] or 'N/A'}x｜季線乖離：{m['ma60_gap_pct']:+.2f}%",
+        f"- 最新價：{m['price']:,.2f} 元（{m['chg']:+.2f} / {m['chg_pct']:+.2f}%）｜本益比：{m['pe'] or 'N/A'}x｜季線乖離：{m['ma60_gap_pct']:+.2f}%",
         f"- 四大面向評分：基本面 {s['fundamental']} / 技術面 {s['technical']} / 籌碼面 {s['chips']} / 消息面 {s['news']}",
         f"\n## {h['label']} 結論：{h['rating']}（{h['score']}/100）",
         h["summary"],
@@ -80,7 +79,6 @@ def build_markdown_report(data: dict, horizon_key: str) -> str:
     return "\n".join(lines)
 
 
-# ==================== TOP CONTROLS (IPHONE FRIENDLY) ====================
 st.title("📈 台股個股全方位分析")
 
 if "ticker" not in st.session_state:
@@ -91,7 +89,7 @@ with c_in:
     ticker_input = st.text_input(
         "輸入台股代號（上市／上櫃皆可）",
         value=st.session_state["ticker"],
-        placeholder="例如 2330、2454、2317、6488",
+        placeholder="例如 2330、2454、2317、7861",
         label_visibility="collapsed",
     ).strip()
 with c_btn:
@@ -105,7 +103,6 @@ with c_hor:
         label_visibility="collapsed",
     )
 
-# Quick tap presets
 preset_cols = st.columns(5)
 presets = [("2330", "2330 台積電"), ("2454", "2454 聯發科"), ("2317", "2317 鴻海"), ("2308", "2308 台達電"), ("0050", "0050 台灣50")]
 for col, (code, label) in zip(preset_cols, presets):
@@ -122,7 +119,7 @@ with st.sidebar:
     if st.button("清除快取並重新抓取", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
-    st.caption("資料來源：Yahoo Finance、FinMind Open API、Google News 台灣與外媒 RSS。僅供研究參考，非投資建議。")
+    st.caption("資料來源：證交所／櫃買官方即時行情、Yahoo Finance、FinMind Open API、Google News 台灣與外媒 RSS。僅供研究參考，非投資建議。")
 
 horizon_map = {"短線 (1–10日)": "short", "波段 (1–3月)": "swing", "長線 (6月+)": "long"}
 horizon_key = horizon_map[horizon_label]
@@ -139,17 +136,20 @@ m = data["meta"]
 s = data["scores"]
 h = data["horizons"][horizon_key]
 
-# ==================== HEADER METRICS ====================
-st.markdown(f"### {m['ticker']} {m['name']} `{m['english_name']}`")
-st.caption(f"{m['market']}｜資料基準日：{m['as_of']}｜台股慣例：紅漲綠跌")
+# 乾淨顯示標題（不重複印出代號）
+title_parts = [m["ticker"]]
+if m["name"] and m["name"] != m["ticker"]:
+    title_parts.append(m["name"])
+en_badge = f" `{m['english_name']}`" if m.get("english_name") else ""
+st.markdown(f"### {' '.join(title_parts)}{en_badge}")
+st.caption(f"{m['market']}｜資料基準日：{m['as_of']}（{m.get('price_source', '即時行情')}）｜台股慣例：紅漲綠跌")
 
 hm1, hm2, hm3, hm4 = st.columns(4)
-hm1.metric("最新收盤價", f"{m['price']:,.2f}", f"{m['chg']:+.2f} ({m['chg_pct']:+.2f}%)", delta_color="inverse")
-hm2.metric("季線 (60MA) 乖離", f"{m['ma60_gap_pct']:+.2f}%", f"季線 {m['ma60']:,.2f}", delta_color="off")
+hm1.metric("最新成交／收盤價", f"{m['price']:,.2f}", f"{m['chg']:+.2f} ({m['chg_pct']:+.2f}%)", delta_color="inverse")
+hm2.metric("季線 (60MA) 乖離", f"{m['ma60_gap_pct']:+.2f}%" if m.get("has_ma60", True) else "N/A", f"季線 {m['ma60']:,.2f}" if m.get("has_ma60", True) else "未滿60日", delta_color="off")
 hm3.metric("本益比 (PE)", f"{m['pe']:.2f}x" if m["pe"] else "N/A", f"市值 {m['market_cap_b']/1000:.2f} 兆" if m["market_cap_b"] else "")
 hm4.metric(f"{h['label']} 評分", f"{h['score']} / 100", h["rating"].split("｜")[0], delta_color="off")
 
-# ==================== 5 TABS ====================
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "🎯 綜合結論",
     "📊 基本面與估值",
@@ -158,7 +158,6 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "🌍 國內外消息",
 ])
 
-# -------------------- TAB 1: VERDICT --------------------
 with tab1:
     p_cols = st.columns(4)
     pillars = [
@@ -226,7 +225,6 @@ with tab1:
         for pt in data["bear_points"]:
             st.warning(pt)
 
-# -------------------- TAB 2: FUNDAMENTALS --------------------
 with tab2:
     f = data["fundamentals"]
     fk1, fk2, fk3, fk4 = st.columns(4)
@@ -246,7 +244,7 @@ with tab2:
             fig_rev.update_layout(height=340, margin=dict(l=10, r=10, t=20, b=10), legend=dict(orientation="h", y=1.12))
             st.plotly_chart(fig_rev, use_container_width=True)
         else:
-            st.info("FinMind 暫無此檔月營收資料（ETF 或額度限制時會略過）。")
+            st.info("FinMind 暫無此檔月營收資料（新掛牌／ETF 或額度限制時會略過）。")
 
     with fc2:
         st.markdown("##### 本益比 (PE) 歷史走勢")
@@ -258,7 +256,6 @@ with tab2:
         else:
             st.info("暫無歷史 PE 序列資料。")
 
-# -------------------- TAB 3: TECHNICALS --------------------
 with tab3:
     t = data["technicals"]
     rng = st.radio("顯示區間", ["近 3 個月", "近 6 個月", "近 1 年", "近 2 年"], index=1, horizontal=True)
@@ -289,7 +286,6 @@ with tab3:
     for note in t["notes"]:
         st.markdown(f"- {note}")
 
-# -------------------- TAB 4: CHIPS --------------------
 with tab4:
     c = data["chips"]
     ck1, ck2, ck3, ck4 = st.columns(4)
@@ -324,7 +320,6 @@ with tab4:
     for idx, (label, url) in enumerate(ext_links):
         lcols[idx % 3].link_button(f"{label} ↗", url, use_container_width=True)
 
-# -------------------- TAB 5: NEWS & FORUMS --------------------
 with tab5:
     nf1, nf2 = st.columns([2, 2])
     with nf1:
@@ -365,7 +360,7 @@ with tab5:
 
     st.markdown("##### 💬 大型股市論壇與外媒快捷查詢")
     zh_q = urllib.parse.quote(m["name"])
-    en_q = urllib.parse.quote(m["english_name"])
+    en_q = urllib.parse.quote(m["english_name"] or m["name"])
     f_links = [
         ("PTT Stock 板", f"https://www.ptt.cc/bbs/Stock/search?q={zh_q}"),
         ("CMoney 爆料同學會", f"https://www.cmoney.tw/forum/stock/{m['ticker']}"),
