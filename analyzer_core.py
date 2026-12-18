@@ -331,9 +331,14 @@ def compute_technicals(df_in: pd.DataFrame, official_quote: dict[str, Any]) -> d
     vol = df["Volume"].astype(float)
 
     df["ma5"] = close.rolling(5).mean()
+    df["ma10"] = close.rolling(10).mean()
     df["ma20"] = close.rolling(20).mean()
     df["ma60"] = close.rolling(60).mean()
     df["ma120"] = close.rolling(120).mean()
+    df["ma240"] = close.rolling(240).mean()
+    std20 = close.rolling(20).std()
+    df["bb_upper"] = df["ma20"] + 2 * std20
+    df["bb_lower"] = df["ma20"] - 2 * std20
     df["vol_ma20"] = vol.rolling(20).mean()
 
     delta = close.diff()

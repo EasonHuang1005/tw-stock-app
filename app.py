@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-台股個股全方位分析雲端網頁 App (Streamlit v4 — 支援 iPhone / iPad / 電腦)
-升級：
-- 支援輸入「中文股名」或「數字股號」（模糊匹配自動列候選按鈕）
-- 技術指標下方直接顯示白話狀態判讀 + 內建「📖 技術指標白話小百科」
-- 基本面串接 FinMind 官方財報與殖利率備援，解決毛利率／ROE／殖利率顯示 N/A
+台股個股全方位分析雲端網頁 App (Streamlit v5 — 支援 iPhone / iPad / 電腦)
+升級重點：
+- 搜尋欄改用 st.form，輸入股號或中文名後直接按 Enter（或手機鍵盤前往）立即搜尋
+- 技術面升級為 4 層連動互動圖表：
+  1. K線 + 全均線（MA5/10/20/60/120/240 與布林通道可自由勾選）
+  2. 成交量 + 20日均量線
+  3. KD(9,3,3) 與 RSI(14) 副圖（含超買超賣參考線）
+  4. MACD(12,26,9) 副圖（DIF、慢線與紅綠柱狀體）
 """
 
 from __future__ import annotations
@@ -161,16 +164,21 @@ if "ticker" not in st.session_state:
 if "search_candidates" not in st.session_state:
     st.session_state["search_candidates"] = []
 
-c_in, c_btn, c_hor = st.columns([2, 1, 2])
-with c_in:
-    query_input = st.text_input(
-        "輸入台股代號或中文股名",
-        value=st.session_state["ticker"],
-        placeholder="輸入股號或中文名（如 2330、台積電、貝爾威勒、聯發科）",
-        label_visibility="collapsed",
-    ).strip()
-with c_btn:
-    run_btn = st.button("🔍 立即分析", type="primary", use_container_width=True)
+# 使用 st.form 讓輸入股號或中文名後直接按 Enter（或手機鍵盤前往）即可送出搜尋
+c_form, c_hor = st.columns([3, 2])
+with c_form:
+    with st.form("stock_search_form", border=False):
+        fc1, fc2 = st.columns([3, 1])
+        with fc1:
+            query_input = st.text_input(
+                "輸入台股代號或中文股名",
+                value=st.session_state["ticker"],
+                placeholder="輸入股號或中文名後按 Enter（如 2330、台積電、貝爾威勒）",
+                label_visibility="collapsed",
+            ).strip()
+        with fc2:
+            submitted = st.form_submit_button("🔍 搜尋", type="primary", use_container_width=True)
+
 with c_hor:
     horizon_label = st.radio(
         "目前焦點週期",
@@ -180,7 +188,7 @@ with c_hor:
         label_visibility="collapsed",
     )
 
-if run_btn and query_input:
+if submitted and query_input:
     resolved_id, candidates = resolve_stock_query(query_input, catalog)
     if resolved_id:
         st.session_state["ticker"] = resolved_id
@@ -191,7 +199,6 @@ if run_btn and query_input:
     else:
         st.warning(f"找不到符合「{query_input}」的台股，請試試完整中文簡稱或 4 碼股號。")
 
-# 若中文模糊搜尋有多筆候選，列出快速按鈕讓使用者一點切換
 if st.session_state["search_candidates"]:
     st.info("找到多檔符合的個股，請點選要分析的標的：")
     cand_list = st.session_state["search_candidates"]
@@ -370,14 +377,32 @@ with tab3:
         else:
             st.info("暫無歷史 PE 序列資料。")
 
-# ==================== TAB 4: TECHNICALS + PLAIN-CHINESE GUIDE ====================
+# ==================== TAB 4: 4-ROW TECHNICAL CHARTS + GUIDE ====================
 with tab4:
     t = data["technicals"]
-    rng = st.radio("顯示區間", ["近 3 個月", "近 6 個月", "近 1 年", "近 2 年"], index=1, horizontal=True)
+    tc1, tc2 = st.columns([2, 3])
+    with tc1:
+        rng = st.radio("顯示區間", ["近 3 個月", "近 6 個月", "近 1 年", "近 2 年"], index=1, horizontal=True)
+    with tc2:
+        overlays = st.multiselect(
+            "主圖均線與通道顯示",
+            ["MA5 週線", "MA10 雙週線", "MA20 月線", "MA60 季線", "MA120 半年線", "MA240 年線", "布林通道"],
+            default=["MA5 週線", "MA20 月線", "MA60 季線", "MA120 半年線"],
+        )
+
     bars_map = {"近 3 個月": 65, "近 6 個月": 130, "近 1 年": 250, "近 2 年": 500}
     tdf = t["df"].tail(bars_map[rng])
 
-    fig_k = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.74, 0.26])
+    fig_k = make_subplots(
+        rows=4,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.04,
+        row_heights=[0.46, 0.14, 0.20, 0.20],
+        subplot_titles=("K線與均線系統", "成交量 (張) 與 20日均量", "KD (9,3,3) 與 RSI (14)", "MACD (12,26,9)"),
+    )
+
+    # Row 1: K-line + Selected MAs & Bollinger Bands
     fig_k.add_trace(
         go.Candlestick(
             x=tdf["date_str"], open=tdf["Open"], high=tdf["High"], low=tdf["Low"], close=tdf["Close"],
@@ -385,11 +410,48 @@ with tab4:
         ),
         row=1, col=1,
     )
-    fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["ma20"], name="MA20 月線", line=dict(color="#f59e0b", width=1.6)), row=1, col=1)
-    fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["ma60"], name="MA60 季線", line=dict(color="#2563eb", width=1.8)), row=1, col=1)
+    ma_styles = {
+        "MA5 週線": ("ma5", "#ec4899", 1.3),
+        "MA10 雙週線": ("ma10", "#06b6d4", 1.3),
+        "MA20 月線": ("ma20", "#f59e0b", 1.7),
+        "MA60 季線": ("ma60", "#2563eb", 1.9),
+        "MA120 半年線": ("ma120", "#7c3aed", 1.6),
+        "MA240 年線": ("ma240", "#475569", 1.6),
+    }
+    for label in overlays:
+        if label in ma_styles:
+            col_name, color, width = ma_styles[label]
+            if col_name in tdf.columns and tdf[col_name].notna().any():
+                fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf[col_name], name=label, line=dict(color=color, width=width)), row=1, col=1)
+    if "布林通道" in overlays and "bb_upper" in tdf.columns:
+        fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["bb_upper"], name="布林上軌", line=dict(color="#94a3b8", width=1, dash="dot")), row=1, col=1)
+        fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["bb_lower"], name="布林下軌", line=dict(color="#94a3b8", width=1, dash="dot"), fill="tonexty", fillcolor="rgba(148,163,184,0.10)"), row=1, col=1)
+
+    # Row 2: Volume + MA20 Volume
     vol_colors = ["#dc2626" if c >= o else "#16a34a" for c, o in zip(tdf["Close"], tdf["Open"])]
-    fig_k.add_trace(go.Bar(x=tdf["date_str"], y=tdf["Volume"] / 1000.0, name="成交量 (張)", marker_color=vol_colors), row=2, col=1)
-    fig_k.update_layout(height=470, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=15, b=10), legend=dict(orientation="h", y=1.08))
+    fig_k.add_trace(go.Bar(x=tdf["date_str"], y=tdf["Volume"] / 1000.0, name="成交量", marker_color=vol_colors, showlegend=False), row=2, col=1)
+    if "vol_ma20" in tdf.columns:
+        fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["vol_ma20"] / 1000.0, name="20日均量", line=dict(color="#f59e0b", width=1.4), showlegend=False), row=2, col=1)
+
+    # Row 3: KD + RSI
+    fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["k9"], name="K(9)", line=dict(color="#dc2626", width=1.6)), row=3, col=1)
+    fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["d9"], name="D(9)", line=dict(color="#2563eb", width=1.6)), row=3, col=1)
+    fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["rsi14"], name="RSI(14)", line=dict(color="#a855f7", width=1.4, dash="dot")), row=3, col=1)
+    fig_k.add_hline(y=80, line_dash="dash", line_color="#94a3b8", line_width=0.8, row=3, col=1)
+    fig_k.add_hline(y=20, line_dash="dash", line_color="#94a3b8", line_width=0.8, row=3, col=1)
+
+    # Row 4: MACD
+    macd_colors = ["#dc2626" if v >= 0 else "#16a34a" for v in tdf["macd_hist"]]
+    fig_k.add_trace(go.Bar(x=tdf["date_str"], y=tdf["macd_hist"], name="MACD 柱", marker_color=macd_colors, showlegend=False), row=4, col=1)
+    fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["dif"], name="DIF 快線", line=dict(color="#f59e0b", width=1.5)), row=4, col=1)
+    fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["macd_sig"], name="MACD 慢線", line=dict(color="#0ea5e9", width=1.5)), row=4, col=1)
+
+    fig_k.update_layout(
+        height=760,
+        xaxis_rangeslider_visible=False,
+        margin=dict(l=10, r=10, t=30, b=10),
+        legend=dict(orientation="h", y=1.04),
+    )
     st.plotly_chart(fig_k, use_container_width=True)
 
     tk1, tk2, tk3, tk4 = st.columns(4)
@@ -404,12 +466,13 @@ with tab4:
     with st.expander("📖 技術指標白話小百科（看不懂數字點這裡）"):
         st.markdown(
             """
-            - **MA20（月線）／ MA60（季線）與乖離率**：過去 20 天／60 天的平均成本。股價在季線上代表中期偏多；**季線乖離**代表目前股價離季線多遠（正太多易拉回、負太多代表跌深或空頭趨勢）。
+            - **MA5／10／20／60／120／240 均線**：分別代表 1 週、2 週、1 月、1 季、半年、1 年的平均買進成本。均線由上到下多頭排列（短均在長均之上）代表趨勢強勢；**季線 (MA60)** 通常是波段生命線。
+            - **布林通道**：用 20 日均線 ± 2 個標準差畫出的軌道，碰上軌常代表短線偏熱、碰下軌常代表跌深或弱勢。
             - **RSI (14) 相對強弱指標（0～100）**：衡量買盤力道。**50 以上偏多、70 以上短線過熱（留意追高風險）、30 以下超賣（留意跌深反彈）**。
             - **KD (9,3,3) 隨機指標（0～100）**：短線轉折指標。**K 線 > D 線（黃金交叉）偏多、K 線 < D 線（死亡交叉）偏弱**；80 以上為高檔過熱區、20 以下為低檔超賣區。
-            - **MACD 柱狀體**：波段動能方向。**正值（>0）代表多頭趨勢延續、負值（<0）代表空頭修正**；由負翻正通常是波段轉強訊號。
-            - **ATR (14) 平均真實波幅**：代表這檔股票「平均一天會上下震盪幾元」。可拿來設停損（例如設 `1.5～2 倍 ATR`，避免被正常震盪洗出場）。
-            - **量比**：今日成交量 ÷ 過去 20 日均量。**> 1.5x 代表明顯放量**（突破配放量較可靠），**< 0.7x 代表量縮觀望**。
+            - **MACD (12,26,9)**：波段動能方向。**紅柱（>0）代表多頭趨勢延續、綠柱（<0）代表空頭修正**；DIF 向上穿過慢線、柱狀體由綠翻紅常是波段轉強訊號。
+            - **ATR (14) 平均真實波幅**：代表這檔股票「平均一天會上下震盪幾元」，適合用來設定合理停損距離（例如 1.5～2 倍 ATR）。
+            - **量比**：今日成交量 ÷ 過去 20 日均量。**> 1.5x 代表明顯放量**、**< 0.7x 代表量縮觀望**。
             """
         )
 
