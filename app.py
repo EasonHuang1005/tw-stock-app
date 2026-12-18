@@ -468,6 +468,38 @@ with tab4:
         fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["bb_upper"], name="布林上軌", line=dict(color="#94a3b8", width=1, dash="dot")), row=1, col=1)
         fig_k.add_trace(go.Scatter(x=tdf["date_str"], y=tdf["bb_lower"], name="布林下軌", line=dict(color="#94a3b8", width=1, dash="dot"), fill="tonexty", fillcolor="rgba(148,163,184,0.10)"), row=1, col=1)
 
+    # 隱藏輔助軌跡：滑鼠停在主圖 K 線區時，於同一個小圖框內一併顯示當日成交量、KD、RSI、MACD 詳細數值
+    sub_hover_texts = []
+    for _, r in tdf.iterrows():
+        vol_v = f"{r['Volume'] / 1000.0:,.0f} 張" if pd.notna(r.get("Volume")) else "N/A"
+        vma_v = f"{r['vol_ma20'] / 1000.0:,.0f} 張" if ("vol_ma20" in tdf.columns and pd.notna(r.get("vol_ma20"))) else "N/A"
+        k_v = f"{r['k9']:.1f}" if pd.notna(r.get("k9")) else "N/A"
+        d_v = f"{r['d9']:.1f}" if pd.notna(r.get("d9")) else "N/A"
+        rsi_v = f"{r['rsi14']:.1f}" if pd.notna(r.get("rsi14")) else "N/A"
+        hist_v = f"{r['macd_hist']:+.2f}" if pd.notna(r.get("macd_hist")) else "N/A"
+        dif_v = f"{r['dif']:.2f}" if pd.notna(r.get("dif")) else "N/A"
+        sig_v = f"{r['macd_sig']:.2f}" if pd.notna(r.get("macd_sig")) else "N/A"
+        sub_hover_texts.append(
+            f"────────────<br>"
+            f"<b>成交量</b>: {vol_v}（20日均量 {vma_v}）<br>"
+            f"<b>KD</b>: K {k_v} / D {d_v} ｜ <b>RSI(14)</b>: {rsi_v}<br>"
+            f"<b>MACD</b>: 柱 {hist_v}（DIF {dif_v} / 慢線 {sig_v}）"
+        )
+    fig_k.add_trace(
+        go.Scatter(
+            x=tdf["date_str"],
+            y=tdf["Close"],
+            mode="lines",
+            line=dict(width=0, color="rgba(0,0,0,0)"),
+            name="",
+            showlegend=False,
+            text=sub_hover_texts,
+            hovertemplate="%{text}<extra></extra>",
+        ),
+        row=1,
+        col=1,
+    )
+
     vol_colors = ["#dc2626" if c >= o else "#16a34a" for c, o in zip(tdf["Close"], tdf["Open"])]
     fig_k.add_trace(go.Bar(x=tdf["date_str"], y=tdf["Volume"] / 1000.0, name="成交量", marker_color=vol_colors, showlegend=False), row=2, col=1)
     if "vol_ma20" in tdf.columns:
@@ -499,11 +531,11 @@ with tab4:
             tickangle=0,
             rangeslider=dict(visible=False),
         ),
-        margin=dict(l=10, r=10, t=42, b=95),
+        margin=dict(l=10, r=10, t=42, b=110),
         legend=dict(
             orientation="h",
             yanchor="top",
-            y=-0.05,
+            y=-0.06,
             xanchor="center",
             x=0.5,
             font=dict(size=11),
