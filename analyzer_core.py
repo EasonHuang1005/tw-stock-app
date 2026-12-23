@@ -95,15 +95,16 @@ def fetch_all_tw_stocks(token: str = "") -> list[dict[str, str]]:
     df = finmind_get("TaiwanStockInfo", "", "", token)
     stocks: dict[str, dict[str, str]] = {}
     for code, (zh, _, _) in KNOWN_STOCKS.items():
-        stocks[code] = {"id": code, "name": zh, "type": ""}
+        stocks[code] = {"id": code, "name": zh, "type": "", "industry": ""}
     if not df.empty and "stock_id" in df.columns and "stock_name" in df.columns:
         df = df.drop_duplicates(subset=["stock_id"], keep="last")
         for _, r in df.iterrows():
             sid = str(r["stock_id"]).strip()
             sname = str(r["stock_name"]).strip()
             stype = str(r.get("type") or "").strip().lower()
+            ind = str(r.get("industry_category") or "").strip()
             if sid and sname:
-                stocks[sid] = {"id": sid, "name": sname, "type": stype}
+                stocks[sid] = {"id": sid, "name": sname, "type": stype, "industry": ind}
     return list(stocks.values())
 
 
@@ -191,14 +192,14 @@ def fetch_finmind_stock_meta(ticker: str, token: str = "") -> dict[str, str]:
     }
 
 
-def fetch_finmind_ratios(ticker: str, token: str = "") -> dict[str, float | None]:
+def fetch_finmind_ratios(ticker: str, token: str = "") -> dict[str, Any]:
     """
     從 FinMind 損益表 (TaiwanStockFinancialStatements) 與資產負債表 (TaiwanStockBalanceSheet)
     計算最新一季毛利率、營益率、淨利率與近四季年化 ROE，作為 Yahoo `.info` 限流時的可靠備援。
     """
-    start_fs = (dt.date.today() - dt.timedelta(days=560)).strftime("%Y-%m-%d")
+    start_fs = (dt.date.today() - dt.timedelta(days=920)).strftime("%Y-%m-%d")
     fs = finmind_get("TaiwanStockFinancialStatements", ticker, start_fs, token)
-    out: dict[str, float | None] = {"gross_m": None, "op_m": None, "net_m": None, "roe": None}
+    out: dict[str, Any] = {"gross_m": None, "op_m": None, "net_m": None, "roe": None, "quarterly_eps": []}
     if fs.empty or "type" not in fs.columns or "value" not in fs.columns:
         return out
 
@@ -245,7 +246,87 @@ def fetch_finmind_ratios(ticker: str, token: str = "") -> dict[str, float | None
                     ann_ni = float(recent_ni.sum()) * (4.0 / len(recent_ni))
                     out["roe"] = round(ann_ni / eq_v * 100, 1)
 
+    # 萃取近 8 季每季 EPS
+    eps_c = pick_col(["EPS", "BasicEarningsPerShare"])
+    quarterly_eps: list[dict[str, Any]] = []
+    if eps_c:
+        eps_series = piv[eps_c].dropna().tail(8)
+        for d_idx, val in eps_series.items():
+            ev = _safe_float(val)
+            if ev is None:
+                continue
+            d_str = str(d_idx)[:10]
+            try:
+                y_i, m_i = int(d_str[:4]), int(d_str[5:7])
+                q_i = (m_i - 1) // 3 + 1
+                q_label = f"{y_i} Q{q_i}"
+            except Exception:
+                q_label = d_str
+            quarterly_eps.append({"quarter": q_label, "date": d_str, "eps": round(ev, 2)})
+    out["quarterly_eps"] = quarterly_eps
+
     return out
+
+
+def fetch_market_pe_snapshot() -> dict[str, dict[str, float | None]]:
+    """
+    從證交所 (TWSE) 與櫃買中心 (TPEx) 官方 Open API 一次抓取全台股最新本益比、殖利率、股價淨值比，
+    用於計算「同產業平均本益比」並作為個股估值的官方即時備援。
+    """
+    result: dict[str, dict[str, float | None]] = {}
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    # 1. TWSE 上市全市場
+    try:
+        resp = requests.get(
+            "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL",
+            headers=headers,
+            timeout=12,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        if isinstance(rows, list):
+            for r in rows:
+                code = str(r.get("Code") or "").strip()
+                if not code:
+                    continue
+                pe_v = _safe_float(r.get("PEratio"))
+                pb_v = _safe_float(r.get("PBratio"))
+                dy_v = _safe_float(r.get("DividendYield"))
+                result[code] = {
+                    "pe": round(pe_v, 2) if (pe_v is not None and pe_v > 0) else None,
+                    "pbr": round(pb_v, 2) if (pb_v is not None and pb_v > 0) else None,
+                    "yield": round(dy_v, 2) if (dy_v is not None and dy_v >= 0) else None,
+                }
+    except Exception:
+        pass
+
+    # 2. TPEx 上櫃全市場
+    try:
+        resp = requests.get(
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis",
+            headers=headers,
+            timeout=12,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        if isinstance(rows, list):
+            for r in rows:
+                code = str(r.get("SecuritiesCompanyCode") or "").strip()
+                if not code:
+                    continue
+                pe_v = _safe_float(r.get("PriceEarningRatio"))
+                pb_v = _safe_float(r.get("PriceBookRatio"))
+                dy_v = _safe_float(r.get("YieldRatio"))
+                result[code] = {
+                    "pe": round(pe_v, 2) if (pe_v is not None and pe_v > 0) else None,
+                    "pbr": round(pb_v, 2) if (pb_v is not None and pb_v > 0) else None,
+                    "yield": round(dy_v, 2) if (dy_v is not None and dy_v >= 0) else None,
+                }
+    except Exception:
+        pass
+
+    return result
 
 
 def _normalize_yf_df(hist: pd.DataFrame) -> pd.DataFrame:
@@ -507,7 +588,7 @@ def fetch_google_news_rss(query: str, region: str, limit: int = 8) -> list[dict[
     return items
 
 
-def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
+def analyze_stock(ticker: str, finmind_token: str = "", catalog: list[dict[str, str]] | None = None, market_pe: dict[str, dict[str, float | None]] | None = None) -> dict[str, Any]:
     ticker = re.sub(r"\.(TW|TWO)$", "", ticker.strip().upper())
     today = dt.date.today()
     start_1y = (today - dt.timedelta(days=400)).strftime("%Y-%m-%d")
@@ -588,13 +669,135 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
     roe = round(info["returnOnEquity"] * 100, 1) if info.get("returnOnEquity") is not None else None
     mcap = info.get("marketCap")
 
-    # 若 Yahoo `.info` 缺毛利率／營益率／淨利率／ROE，立即改用 FinMind 官方財報計算補齊
-    if gross_m is None or op_m is None or net_m is None or roe is None:
-        fm_ratios = fetch_finmind_ratios(ticker, finmind_token)
-        gross_m = gross_m if gross_m is not None else fm_ratios["gross_m"]
-        op_m = op_m if op_m is not None else fm_ratios["op_m"]
-        net_m = net_m if net_m is not None else fm_ratios["net_m"]
-        roe = roe if roe is not None else fm_ratios["roe"]
+    # 總是抓取 FinMind 官方損益表，以取得每季 EPS、近 4 季總和，並在 Yahoo `.info` 缺值時補齊三率與 ROE
+    fm_ratios = fetch_finmind_ratios(ticker, finmind_token)
+    gross_m = gross_m if gross_m is not None else fm_ratios["gross_m"]
+    op_m = op_m if op_m is not None else fm_ratios["op_m"]
+    net_m = net_m if net_m is not None else fm_ratios["net_m"]
+    roe = roe if roe is not None else fm_ratios["roe"]
+    quarterly_eps: list[dict[str, Any]] = fm_ratios.get("quarterly_eps") or []
+
+    # 若 PE / PBR / 殖利率仍缺值，使用 TWSE/TPEx 官方全市場快照補齊
+    mkt_row = (market_pe or {}).get(ticker, {})
+    if pe_val is None and mkt_row.get("pe"):
+        pe_val = mkt_row["pe"]
+    if pbr_val is None and mkt_row.get("pbr"):
+        pbr_val = mkt_row["pbr"]
+    if div_yield_pct is None and mkt_row.get("yield") is not None:
+        div_yield_pct = mkt_row["yield"]
+
+    # 計算近 4 季 EPS 總和 (TTM 全年 EPS)
+    ttm_eps: float | None = None
+    ttm_eps_note = ""
+    if len(quarterly_eps) >= 4:
+        last4 = quarterly_eps[-4:]
+        ttm_eps = round(sum(float(x["eps"]) for x in last4), 2)
+        ttm_eps_note = f"近 4 季合計（{last4[0]['quarter']}～{last4[-1]['quarter']}）"
+    elif info.get("trailingEps") is not None and _safe_float(info.get("trailingEps")) is not None:
+        ttm_eps = round(float(info["trailingEps"]), 2)
+        ttm_eps_note = "Yahoo Finance 近四季 TTM EPS"
+    elif pe_val and pe_val > 0 and tech["price"] > 0:
+        ttm_eps = round(tech["price"] / float(pe_val), 2)
+        ttm_eps_note = "依最新股價 ÷ 本益比反推"
+
+    # 計算同產業平均本益比（使用 FinMind 產業分類 + TWSE/TPEx 官方全市場 PE）
+    industry_pe: dict[str, Any] = {
+        "industry": sector,
+        "mean": None,
+        "median": None,
+        "sample_count": 0,
+        "diff_pct": None,
+        "status": "暫無同產業 PE 統計",
+    }
+    if catalog and market_pe and sector and sector != "台股個股":
+        peer_pes = []
+        for item in catalog:
+            if item.get("industry") == sector:
+                p_info = market_pe.get(item["id"])
+                if p_info and p_info.get("pe") is not None:
+                    pv = float(p_info["pe"])  # type: ignore[arg-type]
+                    if 0 < pv <= 100:
+                        peer_pes.append(pv)
+        if len(peer_pes) >= 3:
+            ind_mean = round(float(np.mean(peer_pes)), 2)
+            ind_med = round(float(np.median(peer_pes)), 2)
+            diff_pct = round((float(pe_val) - ind_mean) / ind_mean * 100, 1) if (pe_val and ind_mean > 0) else None
+            if diff_pct is not None:
+                if diff_pct <= -15:
+                    ind_status = f"低於同業平均 {abs(diff_pct):.1f}%（相對便宜）"
+                elif diff_pct >= 15:
+                    ind_status = f"高於同業平均 {diff_pct:.1f}%（相對溢價）"
+                else:
+                    ind_status = f"接近同業平均水準（差距 {diff_pct:+.1f}%）"
+            else:
+                ind_status = f"共 {len(peer_pes)} 檔同業有效樣本"
+            industry_pe = {
+                "industry": sector,
+                "mean": ind_mean,
+                "median": ind_med,
+                "sample_count": len(peer_pes),
+                "diff_pct": diff_pct,
+                "status": ind_status,
+            }
+
+    # 根據本益比估算合理股價區間（便宜價／合理價／昂貴價 + 同業平均 PE 價）
+    valid_hist_pe = [float(x["pe"]) for x in pe_history if 0 < float(x["pe"]) <= 120]
+    hist_pe_low = round(float(np.percentile(valid_hist_pe, 25)), 1) if len(valid_hist_pe) >= 15 else None
+    hist_pe_mid = round(float(np.percentile(valid_hist_pe, 50)), 1) if len(valid_hist_pe) >= 15 else None
+    hist_pe_high = round(float(np.percentile(valid_hist_pe, 75)), 1) if len(valid_hist_pe) >= 15 else None
+
+    if hist_pe_mid is not None:
+        ref_pe_mid = hist_pe_mid
+        ref_pe_low = hist_pe_low if hist_pe_low is not None else round(ref_pe_mid * 0.8, 1)
+        ref_pe_high = hist_pe_high if hist_pe_high is not None else round(ref_pe_mid * 1.2, 1)
+        ref_pe_source = "近 1 年歷史 PE 四分位（25% / 50% / 75%）"
+    elif industry_pe["mean"] is not None:
+        ref_pe_mid = float(industry_pe["mean"])
+        ref_pe_low = round(ref_pe_mid * 0.8, 1)
+        ref_pe_high = round(ref_pe_mid * 1.2, 1)
+        ref_pe_source = f"{sector}同業平均 PE ±20%"
+    else:
+        ref_pe_mid, ref_pe_low, ref_pe_high = 15.0, 12.0, 18.0
+        ref_pe_source = "台股一般基準 PE（12x / 15x / 18x）"
+
+    valuation: dict[str, Any] = {
+        "ttm_eps": ttm_eps,
+        "ttm_eps_note": ttm_eps_note,
+        "ref_pe_low": ref_pe_low,
+        "ref_pe_mid": ref_pe_mid,
+        "ref_pe_high": ref_pe_high,
+        "ref_pe_source": ref_pe_source,
+        "cheap_price": None,
+        "fair_price": None,
+        "expensive_price": None,
+        "industry_fair_price": None,
+        "upside_pct": None,
+        "status": "暫無足夠 EPS 資料進行 PE 估價",
+    }
+    if ttm_eps is not None and ttm_eps > 0:
+        cheap_p = round(ttm_eps * ref_pe_low, 2)
+        fair_p = round(ttm_eps * ref_pe_mid, 2)
+        exp_p = round(ttm_eps * ref_pe_high, 2)
+        ind_fair_p = round(ttm_eps * float(industry_pe["mean"]), 2) if industry_pe["mean"] else None
+        upside = round((fair_p - tech["price"]) / tech["price"] * 100, 1) if tech["price"] > 0 else None
+        if tech["price"] <= cheap_p:
+            v_status = "便宜區間（低於保守 PE 估值）"
+        elif tech["price"] <= fair_p * 1.05:
+            v_status = "合理偏便宜區間"
+        elif tech["price"] <= exp_p:
+            v_status = "合理偏貴區間"
+        else:
+            v_status = "昂貴區間（高於歷史 75% 高位估值）"
+        valuation.update({
+            "cheap_price": cheap_p,
+            "fair_price": fair_p,
+            "expensive_price": exp_p,
+            "industry_fair_price": ind_fair_p,
+            "upside_pct": upside,
+            "status": v_status,
+        })
+    elif ttm_eps is not None and ttm_eps <= 0:
+        valuation["status"] = "近 4 季累計虧損（EPS ≤ 0），不適用本益比估價（建議改看股價淨值比 PBR）" 
 
     f_score = 55
     if latest_rev_yoy is not None:
@@ -820,6 +1023,9 @@ def analyze_stock(ticker: str, finmind_token: str = "") -> dict[str, Any]:
             "pbr": round(float(pbr_val), 2) if pbr_val else None,
             "monthly_revenue": monthly_revenue,
             "pe_history": pe_history,
+            "quarterly_eps": quarterly_eps,
+            "valuation": valuation,
+            "industry_pe": industry_pe,
         },
         "technicals": tech,
         "chips": {

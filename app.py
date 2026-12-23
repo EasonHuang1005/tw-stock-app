@@ -16,7 +16,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
-from analyzer_core import analyze_stock, fetch_all_tw_stocks, resolve_stock_query
+from analyzer_core import analyze_stock, fetch_all_tw_stocks, fetch_market_pe_snapshot, resolve_stock_query
 
 st.set_page_config(
     page_title="Stock helper｜台股基本・技術・籌碼・國內外消息",
@@ -93,9 +93,14 @@ def cached_catalog(token: str) -> list[dict[str, str]]:
     return fetch_all_tw_stocks(token)
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def cached_market_pe() -> dict[str, dict[str, float | None]]:
+    return fetch_market_pe_snapshot()
+
+
 @st.cache_data(ttl=300, show_spinner=False)
-def cached_analyze(ticker: str, token: str) -> dict:
-    return analyze_stock(ticker, token)
+def cached_analyze(ticker: str, token: str, _catalog: list[dict[str, str]] | None = None, _market_pe: dict | None = None) -> dict:
+    return analyze_stock(ticker, token, catalog=_catalog, market_pe=_market_pe)
 
 
 def apply_crosshair(fig: go.Figure) -> go.Figure:
@@ -170,6 +175,7 @@ def build_full_markdown_report(data: dict) -> str:
     lines.extend([
         "## 二、四大面向逐項診斷",
         f"1. **基本面（{s['fundamental']}/100）**：最新月營收 {rev_str}；毛利率 {f['gross_m'] if f['gross_m'] is not None else 'N/A'}%、營益率 {f['op_m'] if f['op_m'] is not None else 'N/A'}%、淨利率 {f['net_m'] if f['net_m'] is not None else 'N/A'}%、ROE {f['roe'] if f['roe'] is not None else 'N/A'}%；本益比 {m['pe'] or 'N/A'}x、殖利率 {f['div_yield'] if f['div_yield'] is not None else 'N/A'}%。",
+        f"   - **EPS 與 PE 合理股價**：近 4 季 EPS 總和 {f.get('valuation', {}).get('ttm_eps') if f.get('valuation', {}).get('ttm_eps') is not None else 'N/A'} 元；PE 合理價 {f.get('valuation', {}).get('fair_price') or 'N/A'} 元（便宜 {f.get('valuation', {}).get('cheap_price') or 'N/A'} ～ 昂貴 {f.get('valuation', {}).get('expensive_price') or 'N/A'} 元）；{f.get('industry_pe', {}).get('industry', '同產業')}平均 PE {f.get('industry_pe', {}).get('mean') or 'N/A'}x（中位數 {f.get('industry_pe', {}).get('median') or 'N/A'}x）。",
         f"2. **技術面（{s['technical']}/100）**：RSI(14) = {t['rsi14']}（{t['rsi_desc']}）、KD(9,3,3) = ({t['k9']}/{t['d9']}，{t['kd_desc']}）、MACD 柱狀體 {t['macd_hist']:+.2f}（{t['macd_desc']}）、ATR(14) = {t['atr14']} 元、量比 {t['vol_ratio']}x（{t['vol_desc']}）。",
         f"3. **籌碼面（{s['chips']}/100）**：近 5 日外資 {c['foreign_5d']:+,} 張、投信 {c['trust_5d']:+,} 張、自營商 {c['dealer_5d']:+,} 張；融資餘額 {margin_str}、融券餘額 {short_str}。",
         f"4. **國內外消息面（{s['news']}/100）**：{data['pillar_summaries']['news']}。",
@@ -196,9 +202,10 @@ with st.sidebar:
     st.caption("資料來源：證交所／櫃買官方即時行情、Yahoo Finance、FinMind Open API、Google News 台灣與外媒 RSS。僅供研究參考，非投資建議。")
 
 catalog = cached_catalog(user_token)
+market_pe = cached_market_pe()
 
 if "ticker" not in st.session_state:
-    st.session_state["ticker"] = "2330"
+    st.session_state["ticker"] = ""
 if "search_candidates" not in st.session_state:
     st.session_state["search_candidates"] = []
 
@@ -246,9 +253,13 @@ for col, (code, label) in zip(preset_cols, presets):
 
 active_ticker = st.session_state["ticker"]
 
-with st.spinner(f"正在即時抓取 {active_ticker} 基本面、技術面、籌碼面與國內外新聞..."):
+if not active_ticker:
+    st.info("👆 請在上方搜尋框輸入台股代號或中文股名後按 Enter（例如 `2330`、`台積電`、`聯發科`），或直接點選上方熱門個股按鈕開始分析。")
+    st.stop()
+
+with st.spinner(f"正在即時抓取 {active_ticker} 基本面、EPS、同業本益比、技術面、籌碼面與國內外新聞..."):
     try:
-        data = cached_analyze(active_ticker, user_token)
+        data = cached_analyze(active_ticker, user_token, _catalog=catalog, _market_pe=market_pe)
     except Exception as exc:
         st.error(f"無法載入 {active_ticker}：{exc}")
         st.stop()
@@ -267,7 +278,9 @@ st.caption(f"{m['market']}｜資料基準日：{m['as_of']}（{m.get('price_sour
 hm1, hm2, hm3, hm4 = st.columns(4)
 hm1.metric("最新成交／收盤價", f"{m['price']:,.2f}", f"{m['chg']:+.2f} ({m['chg_pct']:+.2f}%)", delta_color="inverse")
 hm2.metric("季線 (60MA) 乖離", f"{m['ma60_gap_pct']:+.2f}%" if m.get("has_ma60", True) else "N/A", f"季線 {m['ma60']:,.2f}" if m.get("has_ma60", True) else "未滿60日", delta_color="off")
-hm3.metric("本益比 (PE)", f"{m['pe']:.2f}x" if m["pe"] else "N/A", f"PBR {m['pbr']}x" if m.get("pbr") else (f"市值 {m['market_cap_b']/1000:.2f} 兆" if m["market_cap_b"] else ""), delta_color="off")
+ind_pe_top = data["fundamentals"].get("industry_pe", {})
+pe_delta_txt = f"同業平均 {ind_pe_top['mean']:.1f}x" if ind_pe_top.get("mean") else (f"PBR {m['pbr']}x" if m.get("pbr") else "")
+hm3.metric("本益比 (PE)", f"{m['pe']:.2f}x" if m["pe"] else "N/A", pe_delta_txt, delta_color="off")
 hm4.metric("整體操作建議", ov["action"], f"綜合評分 {ov['score']} / 100", delta_color="off")
 
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
@@ -298,6 +311,51 @@ with tab1:
         </div>
         """,
         unsafe_allow_html=True,
+    )
+
+    st.write("")
+
+    # 1.5 EPS、PE 合理股價與同產業平均本益比速覽
+    val = data["fundamentals"].get("valuation", {})
+    ind_pe = data["fundamentals"].get("industry_pe", {})
+    q_eps_list = data["fundamentals"].get("quarterly_eps", [])
+    latest_q_str = f"最新 {q_eps_list[-1]['quarter']}：{q_eps_list[-1]['eps']} 元" if q_eps_list else val.get("ttm_eps_note", "")
+
+    st.markdown("#### 💰 EPS 獲利與本益比 (PE) 合理股價速覽")
+    vc1, vc2, vc3, vc4 = st.columns(4)
+    ttm_eps_v = val.get("ttm_eps")
+    vc1.metric(
+        "近 4 季 EPS 總和（全年）",
+        f"{ttm_eps_v:,.2f} 元" if ttm_eps_v is not None else "N/A",
+        latest_q_str,
+        delta_color="off",
+    )
+    fair_p = val.get("fair_price")
+    fair_delta = (
+        f"便宜 {val['cheap_price']:,.1f} ～ 昂貴 {val['expensive_price']:,.1f}（{val['upside_pct']:+.1f}%）"
+        if (fair_p and val.get("cheap_price") and val.get("expensive_price") and val.get("upside_pct") is not None)
+        else val.get("status", "")
+    )
+    vc2.metric(
+        f"PE 合理股價（{val.get('ref_pe_mid', 15)}x）",
+        f"{fair_p:,.2f} 元" if fair_p else "不適用",
+        fair_delta,
+        delta_color="off",
+    )
+    ind_mean = ind_pe.get("mean")
+    ind_delta = f"{ind_pe.get('industry', '')}（{ind_pe.get('sample_count', 0)} 檔｜中位數 {ind_pe.get('median')}x）" if ind_mean else ind_pe.get("status", "")
+    vc3.metric(
+        "同產業平均 PE",
+        f"{ind_mean:.2f}x" if ind_mean else "N/A",
+        ind_delta,
+        delta_color="off",
+    )
+    ind_fair_p = val.get("industry_fair_price")
+    vc4.metric(
+        "依同業平均 PE 合理價",
+        f"{ind_fair_p:,.2f} 元" if ind_fair_p else "N/A",
+        ind_pe.get("status", ""),
+        delta_color="off",
     )
 
     st.write("")
@@ -396,6 +454,78 @@ with tab3:
     fk3.metric("稅後淨利率", f"{f['net_m']}%" if f["net_m"] is not None else "N/A", f"年化 ROE {f['roe']}%" if f["roe"] is not None else "", delta_color="off")
     fk4.metric("現金殖利率", f"{f['div_yield']}%" if f["div_yield"] is not None else "N/A", f"PE {m['pe']}x / PB {f['pbr'] or 'N/A'}x" if m["pe"] else "", delta_color="off")
 
+    # 每季 EPS + 全年總和 + PE 合理股價試算區
+    val_t3 = f.get("valuation", {})
+    ind_t3 = f.get("industry_pe", {})
+    q_eps_t3 = f.get("quarterly_eps", [])
+
+    st.markdown("#### 💰 每季 EPS 表現與本益比 (PE) 合理股價估算")
+    ec1, ec2 = st.columns([3, 2])
+    with ec1:
+        if q_eps_t3:
+            edf = pd.DataFrame(q_eps_t3)
+            eps_colors = ["#dc2626" if v >= 0 else "#16a34a" for v in edf["eps"]]
+            fig_eps = go.Figure(
+                go.Bar(
+                    x=edf["quarter"],
+                    y=edf["eps"],
+                    marker_color=eps_colors,
+                    text=[f"{v:.2f}" for v in edf["eps"]],
+                    textposition="outside",
+                    name="單季 EPS (元)",
+                )
+            )
+            fig_eps.update_layout(
+                height=310,
+                xaxis=dict(type="category"),
+                yaxis_title="EPS (元)",
+                margin=dict(l=10, r=10, t=28, b=20),
+                showlegend=False,
+            )
+            st.plotly_chart(apply_crosshair(fig_eps), use_container_width=True)
+            if val_t3.get("ttm_eps") is not None:
+                st.caption(f"📌 **{val_t3.get('ttm_eps_note', '近 4 季合計')}**：**{val_t3['ttm_eps']:,.2f} 元**")
+        else:
+            st.info("FinMind 暫無此檔近 8 季單季 EPS 資料（可能為 ETF 或新掛牌標的）。")
+
+    with ec2:
+        ttm_v = val_t3.get("ttm_eps")
+        if ttm_v is not None and ttm_v > 0:
+            ind_line = (
+                f"<li><b>{ind_t3['industry']}同業平均 PE</b>：<b>{ind_t3['mean']:.2f}x</b>（中位數 {ind_t3['median']:.2f}x，共 {ind_t3['sample_count']} 檔）→ 合理價 <b>{val_t3['industry_fair_price']:,.2f} 元</b></li>"
+                if (ind_t3.get("mean") and val_t3.get("industry_fair_price"))
+                else f"<li><b>同業平均 PE</b>：{ind_t3.get('status', '暫無資料')}</li>"
+            )
+            st.markdown(
+                f"""
+                <div class="score-card" style="margin-bottom:12px;">
+                  <div style="font-size:0.95rem;font-weight:800;color:#0f172a;margin-bottom:6px;">📐 PE 合理股價區間（{val_t3.get('status', '')}）</div>
+                  <div style="font-size:0.78rem;color:#64748b;margin-bottom:8px;">基準：{val_t3.get('ref_pe_source', '')}｜全年 TTM EPS = {ttm_v:,.2f} 元</div>
+                  <ul style="font-size:0.84rem;color:#1e293b;padding-left:18px;margin:0;line-height:1.65;">
+                    <li><b>便宜價（{val_t3['ref_pe_low']}x）</b>：<span style="color:#16a34a;font-weight:800;">{val_t3['cheap_price']:,.2f} 元</span></li>
+                    <li><b>合理價（{val_t3['ref_pe_mid']}x）</b>：<span style="color:#2563eb;font-weight:800;">{val_t3['fair_price']:,.2f} 元</span>（相對現價 {val_t3['upside_pct']:+.1f}%）</li>
+                    <li><b>昂貴價（{val_t3['ref_pe_high']}x）</b>：<span style="color:#dc2626;font-weight:800;">{val_t3['expensive_price']:,.2f} 元</span></li>
+                    {ind_line}
+                  </ul>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            default_slider_pe = float(min(60.0, max(5.0, round(val_t3.get("ref_pe_mid", 15.0) * 2) / 2)))
+            custom_pe = st.slider(
+                "🎛️ 自訂本益比 (PE) 試算合理股價",
+                min_value=5.0,
+                max_value=60.0,
+                value=default_slider_pe,
+                step=0.5,
+                key=f"custom_pe_{m['ticker']}",
+            )
+            custom_fair = round(ttm_v * custom_pe, 2)
+            custom_diff = round((custom_fair - m["price"]) / m["price"] * 100, 1) if m["price"] > 0 else 0.0
+            st.success(f"若給 **{custom_pe:.1f}x PE** × EPS `{ttm_v:,.2f}` ＝ 合理價 **{custom_fair:,.2f} 元**（距現價 `{custom_diff:+.1f}%`）")
+        else:
+            st.warning(val_t3.get("status", "暫無足夠 EPS 資料進行 PE 估價。"))
+
     fc1, fc2 = st.columns(2)
     with fc1:
         st.markdown("##### 近 12 個月營收與年增率 (YoY%)")
@@ -414,6 +544,15 @@ with tab3:
         if f["pe_history"]:
             pdf = pd.DataFrame(f["pe_history"])
             fig_pe = go.Figure(go.Scatter(x=pdf["date"], y=pdf["pe"], mode="lines", fill="tozeroy", line=dict(color="#7c3aed", width=2)))
+            if ind_t3.get("mean"):
+                fig_pe.add_hline(
+                    y=ind_t3["mean"],
+                    line_dash="dash",
+                    line_color="#f59e0b",
+                    line_width=1.5,
+                    annotation_text=f"{ind_t3['industry']}平均 {ind_t3['mean']}x",
+                    annotation_position="top left",
+                )
             fig_pe.update_layout(height=340, margin=dict(l=10, r=10, t=20, b=10), yaxis_title="PE (x)")
             st.plotly_chart(apply_crosshair(fig_pe), use_container_width=True)
         else:
