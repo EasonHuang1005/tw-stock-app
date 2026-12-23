@@ -581,7 +581,13 @@ with tab5:
         fig_c.add_trace(go.Bar(x=cdf["date"], y=cdf["foreign"], name="外資 (張)", marker_color=["#dc2626" if v >= 0 else "#16a34a" for v in cdf["foreign"]]))
         fig_c.add_trace(go.Bar(x=cdf["date"], y=cdf["trust"], name="投信 (張)", marker_color="#2563eb"))
         fig_c.add_trace(go.Bar(x=cdf["date"], y=cdf["dealer"], name="自營商 (張)", marker_color="#f59e0b"))
-        fig_c.update_layout(barmode="group", height=350, margin=dict(l=10, r=10, t=20, b=10), legend=dict(orientation="h", y=1.12))
+        fig_c.update_layout(
+            barmode="group",
+            height=360,
+            xaxis=dict(type="category", tickangle=-30),
+            margin=dict(l=10, r=10, t=24, b=40),
+            legend=dict(orientation="h", y=1.12),
+        )
         st.plotly_chart(apply_crosshair(fig_c), use_container_width=True)
     else:
         st.info("FinMind 暫無此檔近期三大法人買賣超資料，建議點下方網站連結查詢。")
