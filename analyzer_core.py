@@ -268,23 +268,62 @@ def fetch_finmind_ratios(ticker: str, token: str = "") -> dict[str, Any]:
     return out
 
 
+def _get_json_resilient(url: str, timeout: int = 12) -> Any:
+    """嘗試標準 HTTPS 抓取，若遇台灣政府／證交所憑證鏈問題 (SSLError) 自動降級重試。"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
+    try:
+        resp = requests.get(url, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+    except requests.exceptions.SSLError:
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            resp = requests.get(url, headers=headers, timeout=timeout, verify=False)
+            resp.raise_for_status()
+            return resp.json()
+        except Exception:
+            return None
+    except Exception:
+        return None
+
+
 def fetch_market_pe_snapshot() -> dict[str, dict[str, float | None]]:
     """
-    從證交所 (TWSE) 與櫃買中心 (TPEx) 官方 Open API 一次抓取全台股最新本益比、殖利率、股價淨值比，
-    用於計算「同產業平均本益比」並作為個股估值的官方即時備援。
+    從證交所 (TWSE) 與櫃買中心 (TPEx) 官方 API（含 RWD JSON + OpenAPI 雙備援與 SSL 容錯）
+    一次抓取全台股最新本益比、殖利率、股價淨值比，用於計算「同產業平均本益比」。
     """
     result: dict[str, dict[str, float | None]] = {}
-    headers = {"User-Agent": "Mozilla/5.0"}
 
-    # 1. TWSE 上市全市場
-    try:
-        resp = requests.get(
-            "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL",
-            headers=headers,
-            timeout=12,
-        )
-        resp.raise_for_status()
-        rows = resp.json()
+    # 1A. TWSE 官方 RWD 每日個股日本益比、殖利率及股價淨值比 (最穩定)
+    rwd_twse = _get_json_resilient("https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?response=json&selectType=ALL")
+    if isinstance(rwd_twse, dict) and rwd_twse.get("stat") == "OK" and isinstance(rwd_twse.get("data"), list):
+        fields = [str(f) for f in (rwd_twse.get("fields") or [])]
+        idx_code = next((i for i, f in enumerate(fields) if "代號" in f), 0)
+        idx_dy = next((i for i, f in enumerate(fields) if "殖利率" in f), 2)
+        idx_pe = next((i for i, f in enumerate(fields) if "本益比" in f), 4)
+        idx_pb = next((i for i, f in enumerate(fields) if "淨值比" in f), 5)
+        for row in rwd_twse["data"]:
+            if not isinstance(row, list) or len(row) <= max(idx_code, idx_pe, idx_pb, idx_dy):
+                continue
+            code = str(row[idx_code]).strip()
+            if not code:
+                continue
+            pe_v = _safe_float(row[idx_pe])
+            pb_v = _safe_float(row[idx_pb])
+            dy_v = _safe_float(row[idx_dy])
+            result[code] = {
+                "pe": round(pe_v, 2) if (pe_v is not None and pe_v > 0) else None,
+                "pbr": round(pb_v, 2) if (pb_v is not None and pb_v > 0) else None,
+                "yield": round(dy_v, 2) if (dy_v is not None and dy_v >= 0) else None,
+            }
+
+    # 1B. TWSE OpenAPI 備援（若 1A 未抓到）
+    if len(result) < 100:
+        rows = _get_json_resilient("https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL")
         if isinstance(rows, list):
             for r in rows:
                 code = str(r.get("Code") or "").strip()
@@ -298,33 +337,43 @@ def fetch_market_pe_snapshot() -> dict[str, dict[str, float | None]]:
                     "pbr": round(pb_v, 2) if (pb_v is not None and pb_v > 0) else None,
                     "yield": round(dy_v, 2) if (dy_v is not None and dy_v >= 0) else None,
                 }
-    except Exception:
-        pass
 
-    # 2. TPEx 上櫃全市場
-    try:
-        resp = requests.get(
-            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis",
-            headers=headers,
-            timeout=12,
-        )
-        resp.raise_for_status()
-        rows = resp.json()
-        if isinstance(rows, list):
-            for r in rows:
-                code = str(r.get("SecuritiesCompanyCode") or "").strip()
+    # 2A. TPEx 上櫃 OpenAPI
+    tpex_count = 0
+    rows_otc = _get_json_resilient("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis")
+    if isinstance(rows_otc, list):
+        for r in rows_otc:
+            code = str(r.get("SecuritiesCompanyCode") or "").strip()
+            if not code:
+                continue
+            pe_v = _safe_float(r.get("PriceEarningRatio"))
+            pb_v = _safe_float(r.get("PriceBookRatio"))
+            dy_v = _safe_float(r.get("YieldRatio"))
+            result[code] = {
+                "pe": round(pe_v, 2) if (pe_v is not None and pe_v > 0) else None,
+                "pbr": round(pb_v, 2) if (pb_v is not None and pb_v > 0) else None,
+                "yield": round(dy_v, 2) if (dy_v is not None and dy_v >= 0) else None,
+            }
+            tpex_count += 1
+
+    # 2B. TPEx 備援 JSON
+    if tpex_count < 50:
+        rwd_otc = _get_json_resilient("https://www.tpex.org.tw/web/stock/aftertrading/peratio_analysis/pera_result.php?l=zh-tw&o=json")
+        if isinstance(rwd_otc, dict) and isinstance(rwd_otc.get("aaData"), list):
+            for row in rwd_otc["aaData"]:
+                if not isinstance(row, list) or len(row) < 7:
+                    continue
+                code = str(row[0]).strip()
                 if not code:
                     continue
-                pe_v = _safe_float(r.get("PriceEarningRatio"))
-                pb_v = _safe_float(r.get("PriceBookRatio"))
-                dy_v = _safe_float(r.get("YieldRatio"))
+                pe_v = _safe_float(row[2])
+                dy_v = _safe_float(row[5])
+                pb_v = _safe_float(row[6])
                 result[code] = {
                     "pe": round(pe_v, 2) if (pe_v is not None and pe_v > 0) else None,
                     "pbr": round(pb_v, 2) if (pb_v is not None and pb_v > 0) else None,
                     "yield": round(dy_v, 2) if (dy_v is not None and dy_v >= 0) else None,
                 }
-    except Exception:
-        pass
 
     return result
 
@@ -617,7 +666,13 @@ def analyze_stock(ticker: str, finmind_token: str = "", catalog: list[dict[str, 
     if en_name.strip().upper() in (ticker, zh_name.upper(), f"{ticker}.TW", f"{ticker}.TWO"):
         en_name = ""
     en_query = (known[2] if known else "") or en_name or f"{zh_name} Taiwan stock"
-    sector = fm_meta.get("industry") or info.get("sector") or info.get("industry") or "台股個股"
+    cat_industry = ""
+    if catalog:
+        for _item in catalog:
+            if _item.get("id") == ticker and _item.get("industry"):
+                cat_industry = _item["industry"]
+                break
+    sector = fm_meta.get("industry") or cat_industry or info.get("sector") or info.get("industry") or "台股個股"
     if not official_quote.get("market") and fm_meta.get("market"):
         market_label = fm_meta["market"]
 
@@ -709,6 +764,8 @@ def analyze_stock(ticker: str, finmind_token: str = "", catalog: list[dict[str, 
         "diff_pct": None,
         "status": "暫無同產業 PE 統計",
     }
+    if not market_pe:
+        market_pe = fetch_market_pe_snapshot()
     if catalog and market_pe and sector and sector != "台股個股":
         peer_pes = []
         for item in catalog:

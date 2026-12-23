@@ -89,13 +89,20 @@ HORIZON_EXPLAIN = {
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def cached_catalog(token: str) -> list[dict[str, str]]:
+def cached_catalog_v2(token: str) -> list[dict[str, str]]:
     return fetch_all_tw_stocks(token)
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
-def cached_market_pe() -> dict[str, dict[str, float | None]]:
-    return fetch_market_pe_snapshot()
+def get_market_pe_cached() -> dict[str, dict[str, float | None]]:
+    """只在成功抓到資料時快取 6 小時，避免一次連線失敗就被鎖死 6 小時。"""
+    import time as _time
+    cache = st.session_state.get("_market_pe_cache")
+    if cache and (_time.time() - cache["ts"] < 21600) and len(cache["data"]) >= 50:
+        return cache["data"]
+    fresh = fetch_market_pe_snapshot()
+    if len(fresh) >= 50:
+        st.session_state["_market_pe_cache"] = {"ts": _time.time(), "data": fresh}
+    return fresh
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -201,8 +208,8 @@ with st.sidebar:
         st.rerun()
     st.caption("資料來源：證交所／櫃買官方即時行情、Yahoo Finance、FinMind Open API、Google News 台灣與外媒 RSS。僅供研究參考，非投資建議。")
 
-catalog = cached_catalog(user_token)
-market_pe = cached_market_pe()
+catalog = cached_catalog_v2(user_token)
+market_pe = get_market_pe_cached()
 
 if "ticker" not in st.session_state:
     st.session_state["ticker"] = ""
